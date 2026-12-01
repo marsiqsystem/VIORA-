@@ -18,6 +18,7 @@ import * as velocity from "@/lib/crm/velocity";
 import * as shiprocket from "@/lib/crm/shiprocket";
 import * as ithink from "@/lib/crm/ithink";
 import { processOrder } from "@/lib/crm/addressPipeline";
+import { chooseRail } from "@/lib/crm/courierRouting";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -30,11 +31,22 @@ export async function POST(req: NextRequest) {
   let body: any = {};
   try { body = await req.json(); } catch { return NextResponse.json({ ok: false, error: "bad JSON" }, { status: 400 }); }
   const orderId = String(body?.orderId || "").trim();
-  const courier = String(body?.courier || "").trim().toLowerCase();
+  let courier = String(body?.courier || "").trim().toLowerCase();
   if (!orderId || !courier) return NextResponse.json({ ok: false, error: "orderId and courier required" }, { status: 400 });
 
   let order = await ordersStore.getOrder(orderId);
   if (!order) return NextResponse.json({ ok: false, error: "order not found in store" }, { status: 404 });
+
+  // AUTO rail: owner's cascade — DTDC franchise (where it serves the pincode),
+  // else Velocity, else iThink. Resolves to a concrete rail before anything is
+  // created. Safe: with no DTDC coverage loaded this always picks Velocity, i.e.
+  // exactly the previous behaviour.
+  let routingReason = "";
+  if (courier === "auto") {
+    const r = chooseRail({ pincode: order.address?.postalCode });
+    courier = r.rail;
+    routingReason = r.reason;
+  }
 
   // Couriers with a real API link: velocity, shiprocket and ithink.
   const KNOWN = new Set(["velocity", "shiprocket", "ithink"]);
@@ -60,9 +72,13 @@ export async function POST(req: NextRequest) {
   // Unknown couriers (e.g. a future one before its API is wired): just record
   // the choice so the operator can ship it in that courier's own dashboard.
   if (!KNOWN.has(courier)) {
-    await ordersStore.updateOrder(orderId, { courier, status: "created", statusAt: Date.now() });
+    await ordersStore.updateOrder(orderId, { courier, routingReason, status: "created", statusAt: Date.now() });
     const updated = await ordersStore.getOrder(orderId);
-    return NextResponse.json({ ok: true, order: updated, note: `${courier} API link pending — order marked, ship it in ${courier} for now.` });
+    const note =
+      courier === "dtdc"
+        ? `Routed to your DTDC franchise${routingReason ? ` — ${routingReason}` : ""}. Book it in the DTDC portal (direct, no aggregator / wallet charge). Wire the DTDC booking API to auto-create here.`
+        : `${courier} API link pending — order marked, ship it in ${courier} for now.`;
+    return NextResponse.json({ ok: true, order: updated, rail: courier, routingReason, note });
   }
 
   // The line items to ship. Prefer the REAL breakdown persisted from the Wix
@@ -153,7 +169,7 @@ export async function POST(req: NextRequest) {
   }
 
   const updated = await ordersStore.getOrder(orderId);
-  return NextResponse.json({ ok: true, order: updated });
+  return NextResponse.json({ ok: true, order: updated, rail: courier, routingReason });
 }
 
 // Best-effort: dig a freight/shipping charge out of a Velocity API response.

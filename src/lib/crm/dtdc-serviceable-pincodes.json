@@ -1,0 +1,6 @@
+{
+  "_comment": "DTDC FRANCHISE serviceable pincodes. Fill `pincodes` with the coverage list from your DTDC franchise (array of 6-digit strings, or {prefix} ranges). While empty, DTDC is never auto-selected and courier routing falls back to Velocity -> iThink, so this is safe to ship empty. Update this file and redeploy whenever the franchise coverage changes.",
+  "updatedAt": "",
+  "pincodes": [],
+  "prefixes": []
+}

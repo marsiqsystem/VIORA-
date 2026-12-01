@@ -23,6 +23,12 @@ import {
   findPaymentOrder,
 } from "@/lib/crm/rzpPending";
 import * as checkoutLeads from "@/lib/crm/checkoutLeads";
+import { assessCodEligibility, codGateEnabled } from "@/lib/crm/codPolicy";
+import { INDIAN_STATES } from "@/lib/indiaStates";
+
+// Wix state code ("IN-XX") -> full state name, for the RTO area lookup.
+const STATE_NAME_BY_CODE = new Map(INDIAN_STATES.map((s) => [s.code.toUpperCase(), s.name]));
+const stateNameFromCode = (c: string) => STATE_NAME_BY_CODE.get(String(c || "").toUpperCase()) || String(c || "");
 
 type CheckoutAddressPayload = {
   email: string;
@@ -237,6 +243,27 @@ export async function POST(req: Request) {
         { error: "Missing checkout contact or shipping details." },
         { status: 400 }
       );
+    }
+
+    // COD gate (server-authoritative): the browser hides COD for high-RTO areas /
+    // repeat refusers, but re-decide here so the gate can't be bypassed by a direct
+    // API call. Dark unless COD_GATE_ENABLED=1. Fail-open — codPolicy swallows infra
+    // errors and returns codAllowed:true, so a KV hiccup never blocks a sale.
+    if (paymentMethod === "COD" && codGateEnabled()) {
+      try {
+        const decision = await assessCodEligibility(
+          { pincode: postalCode, city, state: stateNameFromCode(state) },
+          phone
+        );
+        if (!decision.codAllowed) {
+          return NextResponse.json(
+            { error: "Cash on delivery isn't available for this order. Please pay online to continue.", code: "COD_NOT_ALLOWED" },
+            { status: 422 }
+          );
+        }
+      } catch (e) {
+        console.warn("[checkout] COD gate check errored (allowing):", (e as any)?.message || e);
+      }
     }
 
     // PREPAID: never take the browser's word for a payment. Ask Razorpay what was

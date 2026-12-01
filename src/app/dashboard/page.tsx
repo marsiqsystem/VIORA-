@@ -1056,17 +1056,23 @@ function ShipQueueTab({ orders, loading, apiKey, onChanged }: { orders: Order[];
     }
   };
 
-  // CREATE-ONLY on Velocity — no charge, lands in Velocity "New Orders" to ship there.
+  // CREATE-ONLY — no charge. With smart routing on (NEXT_PUBLIC_COURIER_AUTO=1) the
+  // server cascades DTDC franchise (where serviceable) -> Velocity -> iThink; off, it
+  // creates on Velocity "New Orders" as before. Nothing is booked or debited either way.
   const createOnVelocity = async (o: Order) => {
-    if (!window.confirm(`Create #${o.orderId} on Velocity (no charge)?\n\nLands in Velocity "New Orders" — nothing is booked or debited; you pick the courier + ship it there.`)) return;
+    const auto = process.env.NEXT_PUBLIC_COURIER_AUTO === "1";
+    const prompt = auto
+      ? `Create #${o.orderId} with smart routing (no charge)?\n\nShips via your DTDC franchise where it's serviceable, otherwise Velocity "New Orders". Nothing is booked or debited.`
+      : `Create #${o.orderId} on Velocity (no charge)?\n\nLands in Velocity "New Orders" — nothing is booked or debited; you pick the courier + ship it there.`;
+    if (!window.confirm(prompt)) return;
     setBusy((b) => ({ ...b, [o.orderId]: "creating" }));
     try {
       const res = await fetch(`/api/dashboard/assign-courier?key=${encodeURIComponent(apiKey)}`, {
         method: "POST", headers: { "Content-Type": "application/json", "x-inbox-key": apiKey },
-        body: JSON.stringify({ orderId: o.orderId, courier: "velocity", ship: false }),
+        body: JSON.stringify({ orderId: o.orderId, courier: auto ? "auto" : "velocity", ship: false }),
       });
       const j = await res.json();
-      setBusy((b) => ({ ...b, [o.orderId]: j.ok ? "created ✓" : `failed: ${j.error || "err"}` }));
+      setBusy((b) => ({ ...b, [o.orderId]: j.ok ? `created ✓${j.rail ? ` (${j.rail})` : ""}` : `failed: ${j.error || "err"}` }));
       if (j.ok) onChanged();
     } catch (e: any) { setBusy((b) => ({ ...b, [o.orderId]: "failed: " + (e?.message || "err") })); }
   };

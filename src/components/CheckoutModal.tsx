@@ -45,10 +45,19 @@ import CheckoutUpsell from "./CheckoutUpsell";
 import FestiveCountdown from "./FestiveCountdown";
 
 type PaymentMethod = "PREPAID" | "COD";
-type Field = "phone" | "pincode" | "fullName" | "address" | "city" | "state" | "email" | "codConfirm";
+type Field = "phone" | "pincode" | "fullName" | "address" | "landmark" | "city" | "state" | "email" | "codConfirm";
 
 // Top-to-bottom order of the form, for scrolling to the first error.
-const FIELD_ORDER: Field[] = ["phone", "pincode", "fullName", "address", "city", "state", "email", "codConfirm"];
+const FIELD_ORDER: Field[] = ["phone", "pincode", "fullName", "address", "landmark", "city", "state", "email", "codConfirm"];
+
+// Address-quality gate: when on, a navigation landmark is required, an unknown /
+// mismatched pincode blocks checkout, and "use my location" is offered. Dark
+// until NEXT_PUBLIC_ADDRESS_GATE=1 so nothing changes for shoppers until we flip it.
+const ADDRESS_GATE = process.env.NEXT_PUBLIC_ADDRESS_GATE === "1";
+// COD gate: checkout asks /api/cod-eligibility and hides Cash-on-Delivery for
+// high-RTO areas / repeat refusers. ACTIVE by default; kill switch is
+// NEXT_PUBLIC_COD_GATE_OFF=1 (pair it with server COD_GATE_OFF=1 to fully disable).
+const COD_GATE = process.env.NEXT_PUBLIC_COD_GATE_OFF !== "1";
 
 interface CheckoutModalProps {
   open: boolean;
@@ -116,19 +125,27 @@ type FormValues = {
   pincode: string;
   fullName: string;
   address: string;
+  landmark: string;
   city: string;
   state: string;
   email: string;
   paymentMethod: PaymentMethod;
   codCommitted: boolean;
+  // Set by the component when the entered area conflicts with the pincode, or the
+  // pincode couldn't be verified — a hard block only while the address gate is on.
+  pincodeMismatch?: boolean;
 };
 
 const validateFields = (v: FormValues): Partial<Record<Field, string>> => {
   const errors: Partial<Record<Field, string>> = {};
   if (!isValidMobile(v.phone)) errors.phone = "Enter a valid 10-digit mobile number.";
   if (!isValidPincode(v.pincode)) errors.pincode = "Enter a valid 6-digit pincode.";
+  else if (ADDRESS_GATE && v.pincodeMismatch) errors.pincode = "Please check your pincode — it doesn't match your area.";
   if (!v.fullName.trim()) errors.fullName = "Enter your full name.";
   if (v.address.trim().length < 5) errors.address = "Enter your house number and street.";
+  // A real navigation landmark cuts failed deliveries sharply, so it's required
+  // once the address gate is on.
+  if (ADDRESS_GATE && v.landmark.trim().length < 3) errors.landmark = "Add a nearby landmark (shop, temple, school) so the courier finds you.";
   if (!v.city.trim()) errors.city = "Enter your city.";
   if (!v.state) errors.state = "Select your state.";
   if (!isValidEmail(v.email.trim())) errors.email = "Enter a valid email for your invoice.";
@@ -201,6 +218,14 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("PREPAID");
   // COD commitment: a small, explicit promise to be home and pay — cuts refusals.
   const [codCommitted, setCodCommitted] = useState(false);
+  // The Wix state code the pincode actually resolves to (India Post), so we can
+  // flag when the shopper's chosen state doesn't match their pincode.
+  const [pinResolvedState, setPinResolvedState] = useState("");
+  // COD eligibility for this area + customer (null until fetched). forcePrepaid
+  // hides Cash-on-Delivery. Only consulted while NEXT_PUBLIC_COD_GATE is on.
+  const [codEligibility, setCodEligibility] = useState<{ forcePrepaid: boolean; message: string } | null>(null);
+  // "Use my location" in-flight flag.
+  const [locating, setLocating] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState("");
   const [showCouponInput, setShowCouponInput] = useState(false);
@@ -319,6 +344,7 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
   useEffect(() => {
     if (!open || !isValidPincode(pincode)) {
       setPincodeStatus("idle");
+      setPinResolvedState("");
       return;
     }
     let cancelled = false;
@@ -330,9 +356,11 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
         setDeliveryLabel(deliveryWindowLabel());
         if (!info?.ok) {
           setPincodeStatus("notFound");
+          setPinResolvedState("");
           return;
         }
         setPincodeStatus("found");
+        setPinResolvedState(info.state || "");
         // Fill city/state unless the shopper typed their own.
         const previous = autoFilledArea.current;
         setCity((prev) => (!prev || prev === previous.city ? info.city : prev));
@@ -350,6 +378,42 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
       cancelled = true;
     };
   }, [open, pincode]);
+
+  // COD eligibility: once the area + phone are known, ask the server whether this
+  // area / customer may use Cash-on-Delivery. Dark unless NEXT_PUBLIC_COD_GATE=1.
+  // Debounced; fail-open (never blocks COD on an error).
+  useEffect(() => {
+    if (!open || !COD_GATE) return;
+    if (!isValidPincode(pincode) || !state) {
+      setCodEligibility(null);
+      return;
+    }
+    let cancelled = false;
+    const t = setTimeout(() => {
+      fetch("/api/cod-eligibility", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone, pincode, city: city.trim(), state }),
+      })
+        .then((r) => r.json())
+        .then((d) => {
+          if (cancelled) return;
+          if (d && d.ok && d.forcePrepaid) {
+            setCodEligibility({ forcePrepaid: true, message: d.message || "" });
+            setPaymentMethod("PREPAID"); // can't pay cash here — move them to online
+          } else {
+            setCodEligibility({ forcePrepaid: false, message: "" });
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setCodEligibility(null); // fail-open
+        });
+    }, 600);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [open, phone, pincode, city, state]);
 
   const lineItems = useMemo(() => cart.lineItems || [], [cart.lineItems]);
   const productLines = useMemo(() => lineItems.filter((li) => !isServiceLine(li)), [lineItems]);
@@ -383,6 +447,9 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
   );
 
   const isPrepaid = paymentMethod === "PREPAID";
+  // COD withheld for this area / customer (high-RTO area or a prior unreceived
+  // order). Only ever true while the COD gate is on.
+  const codBlocked = COD_GATE && codEligibility?.forcePrepaid === true;
 
   // Wix's estimate prices coupons AND automatic discounts (e.g. the festive
   // combo). The cart's coupon figure / ladder maths only cover the moment before
@@ -465,9 +532,17 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
   const emailSuggestion = suggestEmail(email);
   const lowStockLine = productLines.find((li) => lowStockLeft(li) !== null);
   const firstName = fullName.trim().split(/\s+/)[0] || "";
+  // Pincode doesn't match the chosen area: either India Post couldn't verify it,
+  // or the selected state differs from the pincode's real state. Only a hard block
+  // while the address gate is on.
+  const pincodeMismatch =
+    ADDRESS_GATE && isValidPincode(pincode)
+      ? pincodeStatus === "notFound" ||
+        (pincodeStatus === "found" && !!state && !!pinResolvedState && state !== pinResolvedState)
+      : false;
   const detailsComplete =
     Object.keys(
-      validateFields({ phone, pincode, fullName, address, city, state, email, paymentMethod, codCommitted })
+      validateFields({ phone, pincode, fullName, address, landmark, city, state, email, paymentMethod, codCommitted, pincodeMismatch })
     ).length === 0;
 
   // Checkout reminder: once a valid number is in (and the shopper hasn't
@@ -553,6 +628,45 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
   };
 
   if (!mounted || !open) return null;
+
+  // "Use my location": free browser GPS -> reverse-geocode (same OpenStreetMap we
+  // already use) -> fills pincode / city / state / area. The shopper still adds
+  // their house number + landmark. Only offered while the address gate is on.
+  const useMyLocation = () => {
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      showToast("Location isn't available here — please type your address.", "info");
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          const { latitude, longitude } = pos.coords;
+          const res = await fetch(`/api/reverse-geocode?lat=${latitude}&lon=${longitude}`);
+          const d = await res.json();
+          if (!d?.ok) throw new Error("no result");
+          if (d.pincode && isValidPincode(d.pincode)) {
+            setPincode(d.pincode);
+            setErrors((e) => ({ ...e, pincode: undefined }));
+          }
+          if (d.city) setCity(d.city);
+          if (d.state) setState(d.state);
+          if (d.area) setLandmark((prev) => prev || d.area);
+          if (d.road && !address.trim()) setAddress(d.road);
+          showToast("Location filled — now add your house/flat number.", "success");
+        } catch {
+          showToast("Couldn't read your location — please type your address.", "info");
+        } finally {
+          setLocating(false);
+        }
+      },
+      () => {
+        setLocating(false);
+        showToast("Location permission denied — please type your address.", "info");
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+    );
+  };
 
   const handleApplyCoupon = async () => {
     const code = couponCode.trim().toUpperCase();
@@ -861,11 +975,13 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
       pincode,
       fullName,
       address,
+      landmark,
       city,
       state,
       email,
       paymentMethod,
       codCommitted,
+      pincodeMismatch,
     });
     if (Object.keys(fieldErrors).length > 0) {
       setErrors(fieldErrors);
@@ -1130,6 +1246,18 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
               Delivery details
             </h3>
 
+            {ADDRESS_GATE && (
+              <button
+                type="button"
+                onClick={useMyLocation}
+                disabled={locating}
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#9B1B30]/30 bg-[#9B1B30]/5 px-4 py-2.5 text-sm font-semibold text-[#9B1B30] transition-colors hover:bg-[#9B1B30]/10 disabled:opacity-60"
+              >
+                <span aria-hidden="true">📍</span>
+                {locating ? "Getting your location…" : "Use my current location"}
+              </button>
+            )}
+
             <div>
               <label htmlFor="co-phone" className="text-xs font-medium text-gray-700">
                 Mobile number
@@ -1199,8 +1327,15 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
                 </p>
               )}
               {pincodeStatus === "notFound" && (
-                <p className="mt-1 text-xs text-amber-700">
-                  We couldn&apos;t look up this pincode — please check it and enter your city below.
+                <p className={`mt-1 text-xs ${ADDRESS_GATE ? "font-medium text-red-600" : "text-amber-700"}`}>
+                  {ADDRESS_GATE
+                    ? "Please check your pincode — we couldn't verify it. A correct pincode is needed to deliver."
+                    : "We couldn't look up this pincode — please check it and enter your city below."}
+                </p>
+              )}
+              {ADDRESS_GATE && pincodeMismatch && pincodeStatus === "found" && (
+                <p className="mt-1 text-xs font-medium text-red-600">
+                  Please check your pincode — it doesn&apos;t match the state you selected.
                 </p>
               )}
             </div>
@@ -1244,14 +1379,22 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
               />
               <FieldError message={errors.address} />
               <input
+                ref={(el) => {
+                  fieldRefs.current.landmark = el;
+                }}
                 type="text"
                 autoComplete="address-line2"
                 maxLength={120}
                 value={landmark}
-                onChange={(e) => setLandmark(e.target.value)}
-                placeholder="Area / landmark (optional)"
-                className={`mt-2 ${inputClass(false)}`}
+                onChange={(e) => {
+                  setLandmark(e.target.value);
+                  if (errors.landmark) setErrors((prev) => ({ ...prev, landmark: undefined }));
+                }}
+                placeholder={ADDRESS_GATE ? "Nearby landmark — shop, temple, school (required)" : "Area / landmark (optional)"}
+                aria-invalid={!!errors.landmark}
+                className={`mt-2 ${inputClass(!!errors.landmark)}`}
               />
+              <FieldError message={errors.landmark} />
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -1347,7 +1490,18 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
           {/* Payment */}
           <section className="space-y-2">
             <h3 className="font-inter text-sm font-semibold uppercase tracking-wider text-primary">Payment</h3>
-            {paymentOptions.map((opt) => {
+            {codBlocked && (
+              <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs leading-snug text-amber-800">
+                <span aria-hidden="true" className="text-sm">🔒</span>
+                <span>
+                  {codEligibility?.message ||
+                    "Cash on delivery isn't available here right now. Pay online to place your order — free delivery and extra savings included."}
+                </span>
+              </div>
+            )}
+            {paymentOptions
+              .filter((opt) => !(codBlocked && opt.id === "COD"))
+              .map((opt) => {
               const selected = paymentMethod === opt.id;
               const optIsPrepaid = opt.id === "PREPAID";
               return (
