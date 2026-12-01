@@ -33,6 +33,48 @@ const threshold = () => {
 
 const last10 = (p) => String(p || "").replace(/\D/g, "").slice(-10);
 
+// Secondary area threshold for the "risky area + weak address" compound rule
+// (below the hard COD_RTO_BLOCK_THRESHOLD). Env COD_RTO_SOFT_THRESHOLD, default 0.72.
+const softThreshold = () => {
+  const t = Number(process.env.COD_RTO_SOFT_THRESHOLD);
+  return Number.isFinite(t) && t > 0 && t <= 1 ? t : 0.72;
+};
+
+// ---- FREE junk-input signals (no API, near-zero false positives) ------------
+/** Obvious fake / bot phone: all-same digit, <=2 distinct digits, or a straight run (9876543210). */
+export function isSuspiciousPhone(phone) {
+  const d = last10(phone);
+  if (d.length !== 10) return false; // invalid numbers are caught by field validation
+  if (new Set(d).size <= 2) return true;
+  let asc = true, desc = true;
+  for (let i = 1; i < d.length; i++) {
+    if (+d[i] !== +d[i - 1] + 1) asc = false;
+    if (+d[i] !== +d[i - 1] - 1) desc = false;
+  }
+  return asc || desc;
+}
+
+const DISPOSABLE_EMAIL_DOMAINS = new Set([
+  "mailinator.com", "tempmail.com", "temp-mail.org", "10minutemail.com", "guerrillamail.com",
+  "yopmail.com", "trashmail.com", "sharklasers.com", "getnada.com", "throwawaymail.com",
+  "fakeinbox.com", "maildrop.cc", "dispostable.com", "mailnesia.com", "mohmal.com",
+  "tempmailo.com", "emailondeck.com", "mintemail.com", "spamgourmet.com", "temp-mail.io",
+]);
+/** Throwaway / temp-mail domain — a strong fraud signal on a COD order. */
+export function isDisposableEmail(email) {
+  const dom = String(email || "").toLowerCase().trim().split("@")[1] || "";
+  return DISPOSABLE_EMAIL_DOMAINS.has(dom);
+}
+
+/** Does the address carry an identifiable house / flat / plot number? (never invents one) */
+export function addressHasHouseNumber(line1, landmark) {
+  const t = `${line1 || ""} ${landmark || ""}`;
+  return (
+    /(?:^|[\s,])(?:h\.?\s*no|house\s*no|flat\s*no|plot\s*no|door\s*no|#)\.?\s*[-:]?\s*\w+/i.test(t) ||
+    /(?:^|[\s,])\d{1,5}[a-z]?(?:[/-]\d{1,5}[a-z]?)?(?:,|\s|$)/i.test(t)
+  );
+}
+
 // Which stored statuses count as a completed-bad vs good outcome.
 const isBadStatus = (s) => /^(rto|cancel)/i.test(String(s || ""));
 const isGoodStatus = (s) => /^deliver/i.test(String(s || ""));
@@ -76,7 +118,7 @@ export async function getPhoneRtoHistory(phone) {
  * @returns {{codAllowed:boolean, forcePrepaid:boolean, reason:string, message:string,
  *            area:object, threshold:number, phone:object|null}}
  */
-export function decideCod(address = {}, phoneHistory = null) {
+export function decideCod(address = {}, phoneHistory = null, extra = {}) {
   const area = areaRisk(address);
   const T = threshold();
   const base = { area: { pct: area.pct, level: area.level, sample: area.sample, state: area.state, city: area.city, pincode: area.pincode }, threshold: T, phone: phoneHistory || null };
@@ -92,23 +134,42 @@ export function decideCod(address = {}, phoneHistory = null) {
       message: "A previous order on this number was returned, so this order is online-payment only. Pay now and enjoy free delivery + extra savings.", ...base };
   }
 
-  // 2. Proven-good returning customer -> keep COD even in a risky area.
+  // 2. Obvious fake / junk phone (all-same, straight run) -> prepaid only.
+  if (extra.phone && isSuspiciousPhone(extra.phone)) {
+    return { codAllowed: false, forcePrepaid: true, reason: "suspicious-phone",
+      message: "Please enter your real mobile number to use Cash on Delivery, or pay online to continue.", ...base };
+  }
+
+  // 3. Throwaway / temp email on a COD order -> prepaid only.
+  if (extra.email && isDisposableEmail(extra.email)) {
+    return { codAllowed: false, forcePrepaid: true, reason: "disposable-email",
+      message: "Please use a valid email for your invoice to pay on delivery, or pay online to continue.", ...base };
+  }
+
+  // 4. Proven-good returning customer -> keep COD even in a risky area.
   if (phoneHistory && phoneHistory.provenGood) {
     return { codAllowed: true, forcePrepaid: false, reason: "trusted-returning-customer", message: "", ...base };
   }
 
-  // 3. New / unknown / mixed -> gate on the granular AREA RTO.
+  // 5. New / unknown / mixed -> gate on the granular AREA RTO (ekdum-red areas).
   if (area.rate >= T) {
     return { codAllowed: false, forcePrepaid: true, reason: "high-rto-area",
       message: "Cash on delivery isn't available for your area right now. Pay online to place your order — free delivery and extra savings included.", ...base };
   }
 
-  // 4. Low-risk area, no bad history -> COD allowed.
+  // 6. Risky area + weak address (no house/flat number) -> prepaid only, with a
+  //    nudge to improve the address. Surgical: only fires above the soft threshold.
+  if (area.rate >= softThreshold() && (extra.line1 || extra.landmark) && !addressHasHouseNumber(extra.line1, extra.landmark)) {
+    return { codAllowed: false, forcePrepaid: true, reason: "risky-area-weak-address",
+      message: "To use Cash on Delivery for your area, please add your house/flat number and a nearby landmark — or pay online now (free delivery + extra savings).", ...base };
+  }
+
+  // 7. Low-risk, no bad signals -> COD allowed.
   return { codAllowed: true, forcePrepaid: false, reason: "ok", message: "", ...base };
 }
 
 /** Convenience: fetch this phone's history and decide in one call. */
-export async function assessCodEligibility(address = {}, phone = "") {
+export async function assessCodEligibility(address = {}, phone = "", extra = {}) {
   const phoneHistory = codGateEnabled() ? await getPhoneRtoHistory(phone) : null;
-  return decideCod(address, phoneHistory);
+  return decideCod(address, phoneHistory, { phone, ...extra });
 }

@@ -30,7 +30,12 @@ export async function POST(req: NextRequest) {
       state: resolveStateName(body?.state || ""),
     };
     const phone = String(body?.phone || "");
-    const decision = await assessCodEligibility(address, phone);
+    const extra = {
+      email: String(body?.email || ""),
+      line1: String(body?.addressLine1 || body?.line1 || ""),
+      landmark: String(body?.addressLine2 || body?.landmark || ""),
+    };
+    const decision = await assessCodEligibility(address, phone, extra);
     return NextResponse.json({ ok: true, ...decision }, { headers: { "Cache-Control": "no-store" } });
   } catch (err: any) {
     console.warn("[cod-eligibility] failed:", err?.message || err);

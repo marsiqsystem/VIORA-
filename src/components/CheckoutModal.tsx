@@ -393,7 +393,15 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
       fetch("/api/cod-eligibility", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone, pincode, city: city.trim(), state }),
+        body: JSON.stringify({
+          phone,
+          pincode,
+          city: city.trim(),
+          state,
+          email: email.trim(),
+          addressLine1: address.trim(),
+          addressLine2: landmark.trim(),
+        }),
       })
         .then((r) => r.json())
         .then((d) => {
@@ -413,7 +421,7 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
       cancelled = true;
       clearTimeout(t);
     };
-  }, [open, phone, pincode, city, state]);
+  }, [open, phone, pincode, city, state, email, address, landmark]);
 
   const lineItems = useMemo(() => cart.lineItems || [], [cart.lineItems]);
   const productLines = useMemo(() => lineItems.filter((li) => !isServiceLine(li)), [lineItems]);

@@ -253,7 +253,8 @@ export async function POST(req: Request) {
       try {
         const decision = await assessCodEligibility(
           { pincode: postalCode, city, state: stateNameFromCode(state) },
-          phone
+          phone,
+          { email, line1: addressLine1, landmark: addressLine2 }
         );
         if (!decision.codAllowed) {
           return NextResponse.json(
