@@ -50,10 +50,11 @@ type Field = "phone" | "pincode" | "fullName" | "address" | "landmark" | "city" 
 // Top-to-bottom order of the form, for scrolling to the first error.
 const FIELD_ORDER: Field[] = ["phone", "pincode", "fullName", "address", "landmark", "city", "state", "email", "codConfirm"];
 
-// Address-quality gate: when on, a navigation landmark is required, an unknown /
-// mismatched pincode blocks checkout, and "use my location" is offered. Dark
-// until NEXT_PUBLIC_ADDRESS_GATE=1 so nothing changes for shoppers until we flip it.
-const ADDRESS_GATE = process.env.NEXT_PUBLIC_ADDRESS_GATE === "1";
+// Address-quality gate: when on, a house/flat number AND a navigation landmark are
+// required, an unknown / mismatched pincode blocks checkout, and "use my location"
+// is offered. ACTIVE by default (RTO reduction — 2026-12-02); kill switch is
+// NEXT_PUBLIC_ADDRESS_GATE_OFF=1 if we ever need to turn it off for all shoppers.
+const ADDRESS_GATE = process.env.NEXT_PUBLIC_ADDRESS_GATE_OFF !== "1";
 // COD gate: checkout asks /api/cod-eligibility and hides Cash-on-Delivery for
 // high-RTO areas / repeat refusers. ACTIVE by default; kill switch is
 // NEXT_PUBLIC_COD_GATE_OFF=1 (pair it with server COD_GATE_OFF=1 to fully disable).
@@ -143,6 +144,10 @@ const validateFields = (v: FormValues): Partial<Record<Field, string>> => {
   else if (ADDRESS_GATE && v.pincodeMismatch) errors.pincode = "Please check your pincode — it doesn't match your area.";
   if (!v.fullName.trim()) errors.fullName = "Enter your full name.";
   if (v.address.trim().length < 5) errors.address = "Enter your house number and street.";
+  // A door-level house / flat / plot number is the single biggest reason a courier
+  // reaches the customer, so once the gate is on the address line must carry a number
+  // (an area name like "Rahmat Nagar" alone is not enough).
+  else if (ADDRESS_GATE && !/\d/.test(v.address)) errors.address = "Add your house / flat / plot number so the courier reaches your door.";
   // A real navigation landmark cuts failed deliveries sharply, so it's required
   // once the address gate is on.
   if (ADDRESS_GATE && v.landmark.trim().length < 3) errors.landmark = "Add a nearby landmark (shop, temple, school) so the courier finds you.";
@@ -540,13 +545,13 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
   const emailSuggestion = suggestEmail(email);
   const lowStockLine = productLines.find((li) => lowStockLeft(li) !== null);
   const firstName = fullName.trim().split(/\s+/)[0] || "";
-  // Pincode doesn't match the chosen area: either India Post couldn't verify it,
-  // or the selected state differs from the pincode's real state. Only a hard block
-  // while the address gate is on.
+  // Only a HARD block when we POSITIVELY know the pincode's real state differs from
+  // the chosen state (a genuine data-entry error worth catching). A pincode we simply
+  // couldn't verify — India Post is slow/down, or the PIN is valid but obscure — must
+  // NOT block: the customer keeps a valid 6-digit PIN and the courier can still route it.
   const pincodeMismatch =
     ADDRESS_GATE && isValidPincode(pincode)
-      ? pincodeStatus === "notFound" ||
-        (pincodeStatus === "found" && !!state && !!pinResolvedState && state !== pinResolvedState)
+      ? pincodeStatus === "found" && !!state && !!pinResolvedState && state !== pinResolvedState
       : false;
   const detailsComplete =
     Object.keys(
