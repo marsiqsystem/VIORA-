@@ -46,8 +46,10 @@ const nextConfig = {
     //     be framed by other sites; Razorpay/Wix widgets WE embed are unaffected).
     //   - X-Content-Type-Options: stop MIME sniffing.
     //   - Referrer-Policy: send origin only cross-site (keeps UTM on same-site).
-    //   - Permissions-Policy: disable camera/mic/geolocation we never use. Note
-    //     'payment' is intentionally NOT disabled so Razorpay keeps working.
+    //   - Permissions-Policy: disable camera/mic we never use. geolocation=(self)
+    //     so our checkout "Use my current location" button can read GPS (own origin
+    //     only — third-party iframes still blocked). Note 'payment' is intentionally
+    //     NOT disabled so Razorpay keeps working.
     //   - HSTS: force HTTPS for a year.
     const securityHeaders = [
       { key: "X-Frame-Options", value: "SAMEORIGIN" },
@@ -55,7 +57,7 @@ const nextConfig = {
       { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
       {
         key: "Permissions-Policy",
-        value: "camera=(), microphone=(), geolocation=(), browsing-topics=()",
+        value: "camera=(), microphone=(), geolocation=(self), browsing-topics=()",
       },
       {
         key: "Strict-Transport-Security",

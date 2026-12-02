@@ -673,11 +673,20 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
           setLocating(false);
         }
       },
-      () => {
+      (err) => {
         setLocating(false);
-        showToast("Location permission denied — please type your address.", "info");
+        // 1 = permission denied, 2 = position unavailable (GPS/location off), 3 = timeout.
+        const msg =
+          err?.code === 1
+            ? "Location blocked — allow location for this site (tap the 🔒 in the address bar), then try again."
+            : err?.code === 2
+            ? "Couldn't get a fix — turn on your phone's Location/GPS, then tap again."
+            : err?.code === 3
+            ? "Location is taking too long — please try again or type your address."
+            : "Couldn't read your location — please type your address.";
+        showToast(msg, "info");
       },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
     );
   };
 
