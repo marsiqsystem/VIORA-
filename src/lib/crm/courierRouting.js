@@ -22,26 +22,54 @@ export function isDtdcServiceable(pincode) {
   return PREFIXES.some((pre) => pin.startsWith(pre));
 }
 
-/** DTDC routing is "live" only once the franchise coverage list has entries. */
-export const dtdcConfigured = () => PINS.size > 0 || PREFIXES.length > 0;
+/** An explicit DTDC serviceable list is loaded (optional gate). */
+const hasServiceList = () => PINS.size > 0 || PREFIXES.length > 0;
+
+/**
+ * DTDC is "live" once its API is enabled (DTDC_ENABLED=true) OR a serviceable list
+ * is loaded. DTDC is a NATIONAL network booked via API, so it does not need a
+ * hand-loaded pincode list to be the primary rail.
+ */
+export const dtdcConfigured = () =>
+  String(process.env.DTDC_ENABLED).trim().toLowerCase() === "true" || hasServiceList();
 
 /**
  * Choose the rail for an order's destination.
+ *
+ * OWNER RULE (2026-12-03): maximise DELIVERY SUCCESS / minimise RTO over cost.
+ * DTDC (our own franchise, booked direct — far fewer fake-attempt RTOs) is the
+ * PRIMARY rail nationwide once it's live; Velocity is the FALLBACK. A slightly
+ * higher per-order freight is acceptable — one saved RTO outweighs it.
+ *
  * @param {{pincode?:string}} dest
  * @returns {{rail:"dtdc"|"velocity"|"ithink", reason:string, dtdcServiceable:boolean}}
  */
 export function chooseRail(dest = {}) {
   const pin = String(dest.pincode || "").replace(/\D/g, "").slice(0, 6);
   const serviceable = isDtdcServiceable(pin);
-  if (dtdcConfigured() && serviceable) {
-    return { rail: "dtdc", reason: "DTDC franchise serves this pincode — shipped direct (no middleman).", dtdcServiceable: true };
+
+  if (dtdcConfigured()) {
+    // If an explicit serviceable list exists, honour a NON-match as "use Velocity".
+    // With no list loaded (the normal case), DTDC's national network takes it.
+    const blockedByList = hasServiceList() && !serviceable;
+    if (!blockedByList) {
+      return {
+        rail: "dtdc",
+        reason: "DTDC primary — booked direct for best delivery success / lowest RTO (owner rule).",
+        dtdcServiceable: serviceable,
+      };
+    }
+    return {
+      rail: "velocity",
+      reason: "Pincode outside the DTDC serviceable list — Velocity fallback.",
+      dtdcServiceable: serviceable,
+    };
   }
-  // Velocity is the default aggregator for everything DTDC-direct can't take.
+
+  // DTDC not live yet -> Velocity (unchanged pre-go-live behaviour).
   return {
     rail: "velocity",
-    reason: dtdcConfigured()
-      ? "Outside DTDC franchise coverage — routed via Velocity (best courier). iThink is the manual fallback."
-      : "DTDC franchise coverage not loaded yet — routed via Velocity. iThink is the manual fallback.",
+    reason: "DTDC not enabled yet — routed via Velocity. iThink is the manual fallback.",
     dtdcServiceable: serviceable,
   };
 }

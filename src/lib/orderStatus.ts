@@ -2,6 +2,7 @@ import { wixAdminClientServer } from "@/lib/wixAdminClientServer";
 import * as velocity from "@/lib/crm/velocity";
 import * as shiprocket from "@/lib/crm/shiprocket";
 import * as ithink from "@/lib/crm/ithink";
+import * as dtdc from "@/lib/crm/dtdc";
 import * as ordersStore from "@/lib/crm/orders-store";
 import { customFieldValue, extractOrderInfo } from "@/lib/crm/wixOrder";
 import { lastTenDigits } from "@/lib/orderAccess";
@@ -54,6 +55,7 @@ function courierModule(courier: string | null | undefined): any {
   const c = String(courier || "").toLowerCase();
   if (c === "shiprocket") return shiprocket;
   if (c === "ithink") return ithink;
+  if (c === "dtdc") return dtdc;
   return velocity;
 }
 
@@ -63,6 +65,7 @@ function inferCourierFromUrl(url?: string): string | null {
   if (u.includes("shiprocket")) return "shiprocket";
   if (u.includes("ithink")) return "ithink";
   if (u.includes("velocity")) return "velocity";
+  if (u.includes("dtdc")) return "dtdc";
   return null;
 }
 

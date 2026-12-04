@@ -17,6 +17,7 @@ import * as ordersStore from "@/lib/crm/orders-store";
 import * as velocity from "@/lib/crm/velocity";
 import * as shiprocket from "@/lib/crm/shiprocket";
 import * as ithink from "@/lib/crm/ithink";
+import * as dtdc from "@/lib/crm/dtdc";
 import { processOrder } from "@/lib/crm/addressPipeline";
 import { chooseRail } from "@/lib/crm/courierRouting";
 
@@ -48,8 +49,9 @@ export async function POST(req: NextRequest) {
     routingReason = r.reason;
   }
 
-  // Couriers with a real API link: velocity, shiprocket and ithink.
-  const KNOWN = new Set(["velocity", "shiprocket", "ithink"]);
+  // Couriers with a real API link: velocity, shiprocket, ithink and DTDC (our own
+  // franchise, booked direct via the softdata API — no aggregator / wallet).
+  const KNOWN = new Set(["velocity", "shiprocket", "ithink", "dtdc"]);
 
   // GUARANTEE the AI-enhanced address goes to the courier. Address formatting
   // normally happens async (on Wix ingest + the hourly cron), so an order shipped
@@ -133,8 +135,11 @@ export async function POST(req: NextRequest) {
   };
 
   const carrier =
-    courier === "shiprocket" ? shiprocket : courier === "ithink" ? ithink : velocity;
-  // Velocity's create-only returns `velocityOrderId`; Shiprocket/iThink `courierOrderId`.
+    courier === "shiprocket" ? shiprocket
+    : courier === "ithink" ? ithink
+    : courier === "dtdc" ? dtdc
+    : velocity;
+  // Velocity's create-only returns `velocityOrderId`; Shiprocket/iThink/DTDC `courierOrderId`.
   const orderIdOf = (r: any) => r?.courierOrderId ?? r?.velocityOrderId ?? "";
 
   if (body?.ship === true) {
@@ -150,8 +155,12 @@ export async function POST(req: NextRequest) {
       trackingUrl: res.trackingUrl || "",
       status: "dispatched",
       statusAt: Date.now(),
-      // capture any freight the create response exposes (best-effort)
-      freight: pickFreight(res.raw) ?? order.freight ?? null,
+      // Freight: DTDC has no freight in its API response, so use the rate-card
+      // estimate (res.finance.freightTotal); other couriers expose it in the raw.
+      freight: res.finance?.freightTotal ?? pickFreight(res.raw) ?? order.freight ?? null,
+      // DTDC financial breakdown (delivery/COD/GST + remittance owed, RTO filled
+      // later) — recorded so it can be pulled into the master sales-report Excel.
+      ...(res.finance ? { dtdcFinance: res.finance } : {}),
     });
   } else {
     const res: any = await carrier.createOrderOnly(input);

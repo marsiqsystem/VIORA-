@@ -629,6 +629,33 @@ function AssignCell({ order, apiKey, onChanged }: { order: Order; apiKey: string
     finally { setBusy(""); }
   };
 
+  // BOOK on DTDC — our own franchise, booked DIRECT via the softdata API (no
+  // aggregator, no prepaid wallet; it appears on the monthly DTDC invoice). DTDC has
+  // no draft state, so this books AND generates the AWB in one step (like iThink).
+  // `svc` is "ground" (surface, cheapest) or "air" (priority, faster).
+  const bookDtdc = async (svc: "ground" | "air") => {
+    const label = svc === "air" ? "Air (Priority)" : "Ground (Surface)";
+    const dupWarn =
+      order.courier && order.courier !== "dtdc"
+        ? `\n\n⚠️ This order is already recorded on ${order.courier}. Booking on DTDC too would ship it TWICE — cancel the ${order.courier} one first if you don't want that.`
+        : "";
+    const warn1 =
+      `🚚 BOOK #${order.orderId} on DTDC · ${label} now?\n\nThis BOOKS the consignment and generates the AWB immediately (direct on your DTDC franchise — no wallet, billed on your monthly DTDC invoice). Cancel in DTDC/here to undo.${dupWarn}`;
+    if (!window.confirm(warn1)) return;
+    setBusy(`book-dtdc-${svc}`); setErr("");
+    try {
+      const res = await fetch(`/api/dashboard/assign-courier?key=${encodeURIComponent(apiKey)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-inbox-key": apiKey },
+        body: JSON.stringify({ orderId: order.orderId, courier: "dtdc", ship: true, serviceType: svc }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) { setErr(typeof data.error === "string" ? data.error : `Error ${res.status}`); return; }
+      onChanged();
+    } catch (e: any) { setErr(e?.message || "Failed"); }
+    finally { setBusy(""); }
+  };
+
   const cancel = async () => {
     const warn = order.awb
       ? `Cancel order #${order.orderId}?\n\n⚠️ It's already on ${order.courier || "a courier"} (AWB ${order.awb}) — you'll still need to cancel that shipment in the courier dashboard.\n\nThe customer WILL be sent a cancellation WhatsApp. Continue?`
@@ -726,6 +753,22 @@ function AssignCell({ order, apiKey, onChanged }: { order: Order; apiKey: string
           title="Books the order on iThink (default courier), generates the AWB and charges your iThink wallet — or use Compare to book a specific courier">
           {busy === "book-ithink" ? "Booking…" : "💸 Book on iThink (default)"}
         </button>
+      )}
+      {/* DTDC — our own franchise, booked DIRECT (no aggregator / wallet; monthly
+          invoice). Pick the service per customer: Ground (surface, cheapest) or
+          Air (priority, faster). Books + generates the AWB in one step. */}
+      {showAssign && !order.awb && (
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+          <span style={{ fontSize: 11, color: C.sub, fontWeight: 600 }}>DTDC direct:</span>
+          <button disabled={!!busy} onClick={() => bookDtdc("ground")} style={assignBtn("#13315c")}
+            title="Book on your DTDC franchise — Ground Express (surface, cheapest). Books the AWB now; billed on your monthly DTDC invoice.">
+            {busy === "book-dtdc-ground" ? "Booking…" : "🚚 Ground"}
+          </button>
+          <button disabled={!!busy} onClick={() => bookDtdc("air")} style={assignBtn("#1d6fb8")}
+            title="Book on your DTDC franchise — Priority (air, faster). Books the AWB now; billed on your monthly DTDC invoice.">
+            {busy === "book-dtdc-air" ? "Booking…" : "✈️ Air"}
+          </button>
+        </div>
       )}
       {showCancel && (
         <button disabled={!!busy} onClick={cancel} style={cancelBtn} title="Cancel this order and message the customer">
