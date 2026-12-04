@@ -203,4 +203,50 @@ export function rtoChargeFor(finance = {}) {
   };
 }
 
+/**
+ * Net REMITTANCE for one order, given its stored dtdcFinance + current status.
+ *
+ * DTDC is a direct franchise: there is no wallet. Every charge (forward freight +
+ * COD fee + GST, and the RTO charge on a return) is DEDUCTED from the COD cash DTDC
+ * collects on our behalf and remits back. So the money we actually receive per order
+ * is: COD collected (only once DELIVERED) − all DTDC charges.
+ *
+ *   • COD delivered  -> + (amount − forwardCharge)              = receivable
+ *   • COD returned   -> − (forwardCharge + rtoCharge)           = payable (netted from other remittances)
+ *   • Prepaid        -> − forwardCharge (billed, no COD to net) = payable
+ *   • In transit     -> net not realised yet                    = pending
+ *   • Cancelled pre-dispatch -> no charge                       = none
+ *
+ * Charges apply only once the parcel actually moves (status dispatched or later),
+ * so a booking cancelled before pickup costs ₹0 — matching DTDC's billing.
+ *
+ * @param {object} finance  the stored dtdcFinance (freightTotal, codRemittance, rtoTotal, paymentMode)
+ * @param {string} status   our order status (delivered|rto|dispatched|out_for_delivery|cancelled|…)
+ */
+export function netRemittanceFor(finance = {}, status = "") {
+  const s = String(status || "").toLowerCase();
+  const isCOD = String(finance.paymentMode || "").toUpperCase() === "COD";
+  const collectable = Number(finance.codRemittance) || 0; // COD amount to collect
+  const forward = Number(finance.freightTotal) || 0;      // forward freight + COD fee + GST
+  const rtoTotal = Number(finance.rtoTotal) || 0;         // RTO charge + GST (set on return)
+
+  const delivered = s === "delivered";
+  const returned = s === "rto";
+  const shipped = ["dispatched", "out_for_delivery", "delivered", "rto"].includes(s);
+  const preDispatch = !shipped; // new/created/on_hold/not_shipped/cancelled/""
+
+  const forwardCharge = shipped ? forward : 0;
+  const rtoCharge = returned ? rtoTotal : 0;
+  const totalCharges = round2(forwardCharge + rtoCharge);
+  const codCollected = delivered && isCOD ? collectable : 0;
+  const net = round2(codCollected - totalCharges);
+
+  let state = "pending";
+  if (preDispatch) state = s === "cancelled" ? "cancelled" : "none";
+  else if (delivered) state = net >= 0 ? "receivable" : "payable";
+  else if (returned) state = "payable";
+
+  return { paymentMode: isCOD ? "COD" : "PREPAID", codCollected, forwardCharge, rtoCharge, totalCharges, net, state };
+}
+
 export const DTDC_RATE_META = { GST_RATE, COD_PCT, COD_MIN, RISK_FREE_UPTO, RATES, ZONE_LABELS };
