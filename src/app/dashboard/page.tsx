@@ -1144,6 +1144,30 @@ function ShipQueueTab({ orders, loading, apiKey, onChanged }: { orders: Order[];
     } catch (e: any) { setBusy((b) => ({ ...b, [o.orderId]: "failed: " + (e?.message || "err") })); }
   };
 
+  // BOOK on DTDC — our own franchise, direct via the softdata API (no aggregator,
+  // no wallet; billed on the monthly DTDC invoice). Same action as the Orders-tab
+  // button. svc = "ground" (surface, cheapest) or "air" (priority, faster). Books
+  // the consignment AND the AWB in one step.
+  const bookDtdc = async (o: Order, svc: "ground" | "air") => {
+    const label = svc === "air" ? "Air (Priority)" : "Ground (Surface)";
+    const dupWarn =
+      o.courier && o.courier !== "dtdc"
+        ? `\n\n⚠️ Already on ${o.courier}. Booking DTDC too would ship it TWICE — cancel the ${o.courier} one first if you don't want that.`
+        : "";
+    if (!window.confirm(`🚚 BOOK #${o.orderId} on DTDC · ${label} now?\n\nBooks the consignment and generates the AWB immediately (direct on your DTDC franchise — no wallet, billed on your monthly DTDC invoice). Cancel in DTDC/here to undo.${dupWarn}`)) return;
+    setBusy((b) => ({ ...b, [o.orderId]: "booking" }));
+    try {
+      const res = await fetch(`/api/dashboard/assign-courier?key=${encodeURIComponent(apiKey)}`, {
+        method: "POST", headers: { "Content-Type": "application/json", "x-inbox-key": apiKey },
+        body: JSON.stringify({ orderId: o.orderId, courier: "dtdc", ship: true, serviceType: svc }),
+      });
+      const j = await res.json();
+      if (!res.ok || !j.ok) { setBusy((b) => ({ ...b, [o.orderId]: `failed: ${typeof j.error === "string" ? j.error : "err"}` })); return; }
+      setBusy((b) => ({ ...b, [o.orderId]: "shipped ✓" }));
+      onChanged();
+    } catch (e: any) { setBusy((b) => ({ ...b, [o.orderId]: "failed: " + (e?.message || "err") })); }
+  };
+
   // Open the ship confirm modal and fetch the recommended carrier's live cost + 18% GST.
   const openShip = async (o: Order, r: Reco) => {
     setShipM({ o, r, loading: true });
@@ -1291,6 +1315,10 @@ function ShipQueueTab({ orders, loading, apiKey, onChanged }: { orders: Order[];
                       style={sqBtn(busy[o.orderId]?.startsWith("shipped") ? "#DCF3E5" : "#FFF3D6")}>🚀 Ship</button>
                     <button onClick={() => createOnVelocity(o)} disabled={busy[o.orderId] === "creating"} title="Create on Velocity (no charge) — ship from its New Orders"
                       style={sqBtn(busy[o.orderId]?.startsWith("created") ? "#DCF3E5" : C.card)}>📦 Create</button>
+                    <button onClick={() => bookDtdc(o, "ground")} disabled={busy[o.orderId] === "booking"} title="Book on your DTDC franchise — Ground Express (surface, cheapest). Books the AWB now; billed on your monthly DTDC invoice (no wallet)."
+                      style={{ ...assignBtn("#13315c"), padding: "4px 9px", fontSize: 11.5 }}>🚚 DTDC-G</button>
+                    <button onClick={() => bookDtdc(o, "air")} disabled={busy[o.orderId] === "booking"} title="Book on your DTDC franchise — Priority (air, faster). Books the AWB now; billed on your monthly DTDC invoice (no wallet)."
+                      style={{ ...assignBtn("#1d6fb8"), padding: "4px 9px", fontSize: 11.5 }}>✈️ DTDC-A</button>
                     <button onClick={() => openEdit(o)} title="Edit address / product / amount / qty" style={sqBtn(C.card)}>✏️ Edit</button>
                     <button onClick={() => cancelOrder(o)} disabled={busy[o.orderId] === "cancelling"} title="Cancel this order and WhatsApp the customer a cancellation (with their product photo)"
                       style={{ ...sqBtn(busy[o.orderId]?.startsWith("cancelled") ? "#F0E6E6" : "#FBE3E1"), color: "#c0392b", borderColor: "#e3b3ae" }}>
@@ -1303,7 +1331,7 @@ function ShipQueueTab({ orders, loading, apiKey, onChanged }: { orders: Order[];
           </tbody>
         </table>
       </TableWrap>
-      <p style={{ color: C.sub, fontSize: 12, marginTop: 10 }}>📩 Confirm sends the YES-reply WhatsApp · 🚀 Ship books + AWB on Velocity (shows cost + 18% GST, charges wallet) · 📦 Create lands in Velocity New Orders (no charge) · ✏️ Edit updates address / product / amount · ✕ Cancel marks the order cancelled and WhatsApps the customer (with their product photo).</p>
+      <p style={{ color: C.sub, fontSize: 12, marginTop: 10 }}>📩 Confirm sends the YES-reply WhatsApp · 🚀 Ship books + AWB on Velocity (shows cost + 18% GST, charges wallet) · 📦 Create lands in Velocity New Orders (no charge) · 🚚 DTDC-G / ✈️ DTDC-A book direct on your DTDC franchise (Ground=surface/cheapest, Air=priority — AWB now, no wallet, billed on monthly invoice) · ✏️ Edit updates address / product / amount · ✕ Cancel marks the order cancelled and WhatsApps the customer (with their product photo).</p>
 
       {/* SHIP CONFIRM MODAL — delivery cost + 18% GST, charges wallet on confirm */}
       {shipM && (
