@@ -36,9 +36,13 @@ export type OrderEmailParams = {
   orderNumber: string;
   /** Pre-formatted placed-on date, e.g. "27 May 2026". Optional. */
   orderDate?: string;
-  paymentMethod: "COD" | "PREPAID";
-  /** The amount the customer actually pays (discounted total for prepaid, full total for COD). */
+  paymentMethod: "COD" | "PREPAID" | "PARTIAL";
+  /** The amount the customer actually pays (discounted total for prepaid, full total for COD/partial). */
   amount: string;
+  /** Partial COD: the non-refundable advance paid online now (e.g. "150.00"). */
+  partialAdvance?: string;
+  /** Partial COD: the remainder to collect as cash on delivery (e.g. "449.00"). */
+  partialRemainder?: string;
   razorpayPaymentId?: string;
   items: OrderEmailItem[];
   /** Price breakdown (display strings). Any field may be omitted. */
@@ -91,14 +95,26 @@ export const renderOrderEmail = (
   params: OrderEmailParams
 ): { subject: string; html: string; text: string } => {
   const isPrepaid = params.paymentMethod === "PREPAID";
+  const isPartial = params.paymentMethod === "PARTIAL";
+  const remainder = params.partialRemainder || params.amount;
 
   const paymentLine = isPrepaid
     ? `Payment received online — <strong>nothing to pay on delivery.</strong>`
-    : `Cash on Delivery — please keep <strong>${fmtINR(
-        params.amount
-      )}</strong> ready to pay the courier on delivery.`;
+    : isPartial
+      ? `<strong>${fmtINR(
+          params.partialAdvance
+        )}</strong> paid online (non-refundable). Please keep <strong>${fmtINR(
+          remainder
+        )}</strong> ready to pay the courier on delivery.`
+      : `Cash on Delivery — please keep <strong>${fmtINR(
+          params.amount
+        )}</strong> ready to pay the courier on delivery.`;
 
-  const paymentLabel = isPrepaid ? `Paid online (Razorpay)` : `Cash on Delivery`;
+  const paymentLabel = isPrepaid
+    ? `Paid online (Razorpay)`
+    : isPartial
+      ? `Partial COD — ${fmtINR(params.partialAdvance)} paid online, rest on delivery`
+      : `Cash on Delivery`;
 
   const addressText = [
     params.address.line1,
@@ -189,9 +205,16 @@ export const renderOrderEmail = (
     (s.discount && Number(s.discount) > 0
       ? summaryRow("Discount", `-${s.discount}`, { accent: true })
       : "") +
-    summaryRow(isPrepaid ? "Total paid" : "Total to pay", s.total || params.amount, {
-      bold: true,
-    });
+    summaryRow(
+      isPrepaid ? "Total paid" : isPartial ? "Order total" : "Total to pay",
+      s.total || params.amount,
+      { bold: true }
+    ) +
+    // Partial COD: show the split under the order total.
+    (isPartial
+      ? summaryRow("Paid online now (non-refundable)", params.partialAdvance, { accent: true }) +
+        summaryRow("To pay on delivery", remainder, { bold: true })
+      : "");
 
   const subject = `Your Viora Jewels order ${params.orderNumber} is confirmed`;
 
@@ -307,7 +330,11 @@ export const renderOrderEmail = (
     "",
     isPrepaid
       ? `Payment received online — nothing to pay on delivery.`
-      : `Cash on Delivery — keep ${fmtINR(params.amount)} ready for the courier.`,
+      : isPartial
+        ? `${fmtINR(params.partialAdvance)} paid online (non-refundable). Keep ${fmtINR(
+            remainder
+          )} ready to pay the courier on delivery.`
+        : `Cash on Delivery — keep ${fmtINR(params.amount)} ready for the courier.`,
     "",
     "Order summary:",
     ...params.items.map((it) => {
@@ -326,9 +353,11 @@ export const renderOrderEmail = (
     s.discount && Number(s.discount) > 0
       ? `Discount: -${fmtINR(s.discount)}`
       : "",
-    `${isPrepaid ? "Total paid" : "Total to pay"}: ${fmtINR(
+    `${isPrepaid ? "Total paid" : isPartial ? "Order total" : "Total to pay"}: ${fmtINR(
       s.total || params.amount
     )}`,
+    isPartial ? `Paid online now (non-refundable): ${fmtINR(params.partialAdvance)}` : "",
+    isPartial ? `To pay on delivery: ${fmtINR(remainder)}` : "",
     `Payment method: ${paymentLabel}`,
     params.razorpayPaymentId ? `Payment ID: ${params.razorpayPaymentId}` : "",
     "",

@@ -84,6 +84,29 @@ const ExchangePolicyPage = () => (
         stock), we refund the full amount to your original payment method.
       </p>
     </section>
+
+    <section id="partial-cod">
+      <h2>Partial COD advance</h2>
+      <p>
+        On some orders you can choose <strong>Partial COD</strong>: you pay a small advance of{" "}
+        <strong>₹150 online now</strong> and the rest in cash on delivery. This ₹150 is a{" "}
+        <strong>non-refundable booking advance</strong> — it covers delivery and handling that we commit to the moment
+        the order is placed.
+      </p>
+      <ul className="mt-3">
+        <li>
+          The ₹150 is <strong>not refunded</strong> if you cancel the order after it has been dispatched, or if the parcel
+          is returned to us because it was refused or could not be delivered.
+        </li>
+        <li>
+          It is adjusted against your order — you pay only the remaining balance in cash when the parcel is delivered.
+        </li>
+        <li>
+          If <strong>we</strong> cancel the order before dispatch (for example, a piece goes out of stock), the ₹150 is
+          refunded in full to your original payment method.
+        </li>
+      </ul>
+    </section>
   </PolicyPage>
 );
 

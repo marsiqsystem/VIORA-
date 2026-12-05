@@ -22,6 +22,7 @@ import { trackGa4Purchase } from "@/lib/ga4";
 import {
   COD_CHARGE,
   PREPAID_DISCOUNT,
+  PARTIAL_COD_ADVANCE,
   REVIEW_REWARD,
   VIORA_COINS,
   fallbackCouponDiscount,
@@ -44,11 +45,11 @@ import ClubVioraProgress from "./ClubVioraProgress";
 import CheckoutUpsell from "./CheckoutUpsell";
 import FestiveCountdown from "./FestiveCountdown";
 
-type PaymentMethod = "PREPAID" | "COD";
-type Field = "phone" | "pincode" | "fullName" | "address" | "landmark" | "city" | "state" | "email" | "codConfirm";
+type PaymentMethod = "PREPAID" | "COD" | "PARTIAL";
+type Field = "phone" | "pincode" | "fullName" | "address" | "landmark" | "city" | "state" | "email" | "codConfirm" | "partialConfirm";
 
 // Top-to-bottom order of the form, for scrolling to the first error.
-const FIELD_ORDER: Field[] = ["phone", "pincode", "fullName", "address", "landmark", "city", "state", "email", "codConfirm"];
+const FIELD_ORDER: Field[] = ["phone", "pincode", "fullName", "address", "landmark", "city", "state", "email", "codConfirm", "partialConfirm"];
 
 // Address-quality gate: when on, a house/flat number AND a navigation landmark are
 // required, an unknown / mismatched pincode blocks checkout, and "use my location"
@@ -59,6 +60,11 @@ const ADDRESS_GATE = process.env.NEXT_PUBLIC_ADDRESS_GATE_OFF !== "1";
 // high-RTO areas / repeat refusers. ACTIVE by default; kill switch is
 // NEXT_PUBLIC_COD_GATE_OFF=1 (pair it with server COD_GATE_OFF=1 to fully disable).
 const COD_GATE = process.env.NEXT_PUBLIC_COD_GATE_OFF !== "1";
+// Partial COD: pay a flat ₹150 non-refundable advance online now, the rest on
+// delivery. Shown as a third option in green areas, and as the only cash option
+// (alongside prepaid) where the COD gate force-prepaids. Kill switch:
+// NEXT_PUBLIC_PARTIAL_COD_OFF=1 (pair with server PARTIAL_COD_OFF=1).
+const PARTIAL_COD = process.env.NEXT_PUBLIC_PARTIAL_COD_OFF !== "1";
 
 interface CheckoutModalProps {
   open: boolean;
@@ -132,6 +138,7 @@ type FormValues = {
   email: string;
   paymentMethod: PaymentMethod;
   codCommitted: boolean;
+  partialCommitted: boolean;
   // Set by the component when the entered area conflicts with the pincode, or the
   // pincode couldn't be verified — a hard block only while the address gate is on.
   pincodeMismatch?: boolean;
@@ -156,6 +163,9 @@ const validateFields = (v: FormValues): Partial<Record<Field, string>> => {
   if (!isValidEmail(v.email.trim())) errors.email = "Enter a valid email for your invoice.";
   if (v.paymentMethod === "COD" && !v.codCommitted) {
     errors.codConfirm = "Please confirm you'll be available to pay on delivery.";
+  }
+  if (v.paymentMethod === "PARTIAL" && !v.partialCommitted) {
+    errors.partialConfirm = "Please confirm the ₹150 advance is non-refundable and you'll pay the rest on delivery.";
   }
   return errors;
 };
@@ -223,6 +233,9 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("PREPAID");
   // COD commitment: a small, explicit promise to be home and pay — cuts refusals.
   const [codCommitted, setCodCommitted] = useState(false);
+  // Partial COD commitment: acknowledges the ₹150 advance is non-refundable and
+  // the rest is paid on delivery.
+  const [partialCommitted, setPartialCommitted] = useState(false);
   // The Wix state code the pincode actually resolves to (India Post), so we can
   // flag when the shopper's chosen state doesn't match their pincode.
   const [pinResolvedState, setPinResolvedState] = useState("");
@@ -460,8 +473,10 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
   );
 
   const isPrepaid = paymentMethod === "PREPAID";
+  const isPartial = paymentMethod === "PARTIAL";
   // COD withheld for this area / customer (high-RTO area or a prior unreceived
-  // order). Only ever true while the COD gate is on.
+  // order). Only ever true while the COD gate is on. Partial COD stays offered
+  // here — it's the mitigation — so only FULL COD is hidden.
   const codBlocked = COD_GATE && codEligibility?.forcePrepaid === true;
 
   // Wix's estimate prices coupons AND automatic discounts (e.g. the festive
@@ -487,13 +502,18 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
   // it — see /api/wix/checkout). `total` is the real amount charged/collected.
   const prepaidTotal = Math.max(0, discountedSubtotal - PREPAID_DISCOUNT);
   const codTotal = discountedSubtotal + COD_CHARGE;
+  // Partial COD: flat selling price (no ₹25 off, no ₹49 fee), split into a flat
+  // ₹150 non-refundable advance paid online now + the remainder on delivery.
+  const partialTotal = discountedSubtotal;
+  const partialRemainder = Math.max(0, Math.round((partialTotal - PARTIAL_COD_ADVANCE) * 100) / 100);
   // Viora Coins: when the customer spends coins, the WHOLE total is recomputed by
   // the single shared formula (Style A — the ₹49 is baked into the base, coins
   // come off first, then the ladder % on the remainder, then the prepaid ₹25).
   // Otherwise everything below is exactly the normal order. The server re-verifies
   // the balance and recomputes this same number before charging/collecting.
   const ladderPercent = bestTierFor(subtotal)?.percent || 0;
-  const coinsActive = COINS_UI && useCoins && coinBalance > 0;
+  // Coins don't combine with partial COD in v1 (its price is a fixed flat split).
+  const coinsActive = COINS_UI && useCoins && coinBalance > 0 && !isPartial;
   const coinsBreakdown = coinsActive
     ? computeCoinsOrder({
         productSubtotal: subtotal,
@@ -502,7 +522,13 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
         ladderPercent,
       })
     : null;
-  const total = coinsBreakdown ? coinsBreakdown.finalTotal : isPrepaid ? prepaidTotal : codTotal;
+  const total = coinsBreakdown
+    ? coinsBreakdown.finalTotal
+    : isPrepaid
+      ? prepaidTotal
+      : isPartial
+        ? partialTotal
+        : codTotal;
   // Per-method totals the customer actually pays. When coins are applied the
   // whole order is recomputed by the shared Style-A formula for EACH method, so
   // the payment selector shows the real coins-adjusted price (not the pre-coins
@@ -536,7 +562,7 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
   const mrpTotal = lineItems.reduce((sum, li) => {
     const full = Number(li.fullPrice?.amount) || Number(li.price?.amount) || 0;
     return sum + full * (li.quantity || 1);
-  }, 0) + (isPrepaid ? 0 : COD_CHARGE);
+  }, 0) + (paymentMethod === "COD" ? COD_CHARGE : 0);
 
   const appliedCouponCode = useMemo(() => {
     const appliedDiscounts = (cart as any)?.appliedDiscounts || [];
@@ -555,7 +581,7 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
       : false;
   const detailsComplete =
     Object.keys(
-      validateFields({ phone, pincode, fullName, address, landmark, city, state, email, paymentMethod, codCommitted, pincodeMismatch })
+      validateFields({ phone, pincode, fullName, address, landmark, city, state, email, paymentMethod, codCommitted, partialCommitted, pincodeMismatch })
     ).length === 0;
 
   // Checkout reminder: once a valid number is in (and the shopper hasn't
@@ -774,7 +800,14 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
           // was created by the browser.
           razorpayOrderId,
           // For reference only — the server records what Razorpay says was paid.
-          razorpayAmount: method === "PREPAID" ? total.toFixed(2) : undefined,
+          // Partial COD pays the flat ₹150 advance online; the server reads the
+          // real figure from Razorpay and computes the remainder itself.
+          razorpayAmount:
+            method === "PREPAID"
+              ? total.toFixed(2)
+              : method === "PARTIAL"
+                ? PARTIAL_COD_ADVANCE.toFixed(2)
+                : undefined,
           // COD delivery + handling charge to add onto the Wix order so the
           // courier collects subtotal + ₹49 (matches the total shown here).
           codCharge: method === "COD" ? COD_CHARGE : undefined,
@@ -858,7 +891,11 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
   // order is created ONLY after payment is verified, so unpaid carts never
   // become orders. Note: rzp.open() returns immediately — completion happens in
   // the handler/dismiss/failure callbacks, which own setProcessing(false).
-  const runPrepaidOrder = async (contentIds: string[]) => {
+  const runOnlinePayment = async (
+    method: "PREPAID" | "PARTIAL",
+    chargeAmount: number,
+    contentIds: string[]
+  ) => {
     // Snapshot the cart's catalog references so the server can rebuild this order
     // from a payment.captured webhook if the browser never finishes it (the
     // orphan-payment safety net). Read-only + best-effort — never blocks payment.
@@ -877,12 +914,13 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        amount: total,
+        amount: chargeAmount,
         currency: "INR",
         receipt: `viora_${Date.now()}`,
-        notes: { email: email.trim(), phone },
+        notes: { email: email.trim(), phone, paymentMethod: method },
         // Fallback snapshot (see above). The webhook uses this only if the
-        // browser fails to create the order after payment.
+        // browser fails to create the order after payment — it rebuilds the order
+        // with THIS paymentMethod, so a partial order keeps its ₹150-advance shape.
         pending: {
           items: pendingItems,
           details: {
@@ -894,6 +932,7 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
             city: city.trim(),
             state,
             postalCode: pincode,
+            paymentMethod: method,
           },
         },
       }),
@@ -910,14 +949,14 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
     }
 
     // 3. Open the Razorpay modal — UPI first, since most shoppers pay that way.
-    trackAddPaymentInfo(total, "INR");
+    trackAddPaymentInfo(chargeAmount, "INR");
     const rzp = new window.Razorpay({
       key: orderData.key_id,
       amount: orderData.amount,
       currency: orderData.currency,
       order_id: orderData.order_id,
       name: "Viora Jewels",
-      description: "Order payment",
+      description: method === "PARTIAL" ? "Partial COD advance (₹150)" : "Order payment",
       image: "/logo%20compressed.png",
       prefill: {
         name: fullName.trim(),
@@ -956,7 +995,7 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
 
           // 5. Payment confirmed — finalize the Wix order and finish up.
           const wixOrderId = await finalizeWixOrder(
-            "PREPAID",
+            method,
             response.razorpay_payment_id,
             response.razorpay_order_id
           );
@@ -1003,6 +1042,7 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
       email,
       paymentMethod,
       codCommitted,
+      partialCommitted,
       pincodeMismatch,
     });
     if (Object.keys(fieldErrors).length > 0) {
@@ -1058,7 +1098,13 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
     try {
       if (paymentMethod === "PREPAID") {
         // Razorpay flow keeps `processing` true until its callbacks resolve.
-        await runPrepaidOrder(contentIds);
+        await runOnlinePayment("PREPAID", total, contentIds);
+        return;
+      }
+
+      if (paymentMethod === "PARTIAL") {
+        // Pay the flat ₹150 advance online now; the rest is collected on delivery.
+        await runOnlinePayment("PARTIAL", PARTIAL_COD_ADVANCE, contentIds);
         return;
       }
 
@@ -1094,6 +1140,13 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
       amount: prepaidTotalWithCoins,
       sub: `GPay, PhonePe, Paytm, cards · FREE delivery + ₹${PREPAID_DISCOUNT} off`,
       badge: `Save ₹${prepaidSaving}`,
+    },
+    {
+      id: "PARTIAL",
+      label: `Pay ₹${PARTIAL_COD_ADVANCE} now, rest on delivery`,
+      amount: PARTIAL_COD_ADVANCE,
+      sub: `Pay ₹${PARTIAL_COD_ADVANCE} online now · ₹${rupees(partialRemainder)} cash on delivery · no COD fee`,
+      badge: `Only ₹${PARTIAL_COD_ADVANCE} upfront`,
     },
     {
       id: "COD",
@@ -1522,10 +1575,17 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
               </div>
             )}
             {paymentOptions
-              .filter((opt) => !(codBlocked && opt.id === "COD"))
+              .filter((opt) => {
+                // Full COD is hidden in force-prepaid ("red") areas; partial COD
+                // stays (it's the mitigation). Partial hidden when turned off.
+                if (opt.id === "COD" && codBlocked) return false;
+                if (opt.id === "PARTIAL" && !PARTIAL_COD) return false;
+                return true;
+              })
               .map((opt) => {
               const selected = paymentMethod === opt.id;
               const optIsPrepaid = opt.id === "PREPAID";
+              const optIsPartial = opt.id === "PARTIAL";
               return (
                 <button
                   key={opt.id}
@@ -1550,7 +1610,9 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
                         className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${
                           optIsPrepaid
                             ? "border-green-200 bg-green-100 text-green-800"
-                            : "border-red-200 bg-red-50 text-red-700"
+                            : optIsPartial
+                              ? "border-amber-200 bg-amber-100 text-amber-800"
+                              : "border-red-200 bg-red-50 text-red-700"
                         }`}
                       >
                         {opt.badge}
@@ -1571,7 +1633,7 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
               );
             })}
 
-            {!isPrepaid && (
+            {paymentMethod === "COD" && (
               <>
                 <button
                   type="button"
@@ -1607,6 +1669,47 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
                   </span>
                 </label>
                 <FieldError message={errors.codConfirm} />
+              </>
+            )}
+
+            {paymentMethod === "PARTIAL" && (
+              <>
+                <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs leading-snug text-amber-900">
+                  <p className="font-semibold">How Partial COD works</p>
+                  <p className="mt-1">
+                    You pay <b>₹{PARTIAL_COD_ADVANCE}</b> online now and the remaining{" "}
+                    <b>₹{rupees(partialRemainder)}</b> in cash when your order is delivered. No extra COD
+                    fee.
+                  </p>
+                  <p className="mt-1.5 text-amber-800">
+                    The ₹{PARTIAL_COD_ADVANCE} is a <b>non-refundable</b> booking advance — it covers
+                    delivery &amp; handling and is <b>not returned</b> if the order is cancelled or returned
+                    after dispatch.
+                  </p>
+                </div>
+                <label
+                  className={`flex items-start gap-2.5 rounded-md border p-3 text-xs ${
+                    errors.partialConfirm ? "border-red-300 bg-red-50" : "border-gray-200"
+                  }`}
+                >
+                  <input
+                    ref={(el) => {
+                      fieldRefs.current.partialConfirm = el;
+                    }}
+                    type="checkbox"
+                    checked={partialCommitted}
+                    onChange={(e) => {
+                      setPartialCommitted(e.target.checked);
+                      if (errors.partialConfirm) setErrors((prev) => ({ ...prev, partialConfirm: undefined }));
+                    }}
+                    className="mt-0.5 h-4 w-4 accent-[#9B1B30]"
+                  />
+                  <span className="text-primary">
+                    I understand the <b>₹{PARTIAL_COD_ADVANCE}</b> I pay now is non-refundable, and I&apos;ll
+                    pay the remaining <b>₹{rupees(partialRemainder)}</b> in cash on delivery.
+                  </span>
+                </label>
+                <FieldError message={errors.partialConfirm} />
               </>
             )}
           </section>
@@ -1858,11 +1961,11 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
                   </div>
                 ))}
                 <div className="flex justify-between text-gray-600">
-                  <span>{isPrepaid ? "Delivery" : "Delivery + COD charge"}</span>
-                  {isPrepaid ? (
-                    <span className="font-semibold text-green-700">FREE</span>
-                  ) : (
+                  <span>{paymentMethod === "COD" ? "Delivery + COD charge" : "Delivery"}</span>
+                  {paymentMethod === "COD" ? (
                     <span className="font-semibold text-amber-700">+ ₹{COD_CHARGE}</span>
+                  ) : (
+                    <span className="font-semibold text-green-700">FREE</span>
                   )}
                 </div>
                 {isPrepaid && (
@@ -1874,9 +1977,21 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
               </>
             )}
             <div className="mt-2 flex justify-between border-t border-gray-200 pt-3 text-base font-bold text-primary">
-              <span>{isPrepaid ? "Total" : "Total (pay on delivery)"}</span>
+              <span>{isPrepaid ? "Total" : isPartial ? "Order total" : "Total (pay on delivery)"}</span>
               <span className="tabular-nums">₹{rupees(total)}</span>
             </div>
+            {isPartial && (
+              <div className="mt-1 space-y-1 border-t border-dashed border-gray-200 pt-2 text-sm">
+                <div className="flex justify-between font-medium text-amber-800">
+                  <span>Pay now online (non-refundable)</span>
+                  <span className="tabular-nums">₹{PARTIAL_COD_ADVANCE}</span>
+                </div>
+                <div className="flex justify-between font-semibold text-primary">
+                  <span>Pay on delivery</span>
+                  <span className="tabular-nums">₹{rupees(partialRemainder)}</span>
+                </div>
+              </div>
+            )}
             <p className="pt-1 text-[11px] text-gray-500">
               {coinsBreakdown
                 ? "🎉 Your Viora Coins have been applied to this order."
@@ -1906,7 +2021,13 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
               )}
               <p className="text-lg font-bold leading-tight tabular-nums text-primary">₹{rupees(total)}</p>
               <p className="text-[11px] font-medium text-green-700">
-                {totalSavings > 0 ? `Saving ₹${Math.round(totalSavings)}` : isPrepaid ? "Paying online" : "Pay on delivery"}
+                {totalSavings > 0
+                  ? `Saving ₹${Math.round(totalSavings)}`
+                  : isPrepaid
+                    ? "Paying online"
+                    : isPartial
+                      ? `₹${PARTIAL_COD_ADVANCE} now · rest on delivery`
+                      : "Pay on delivery"}
               </p>
             </div>
             <button
@@ -1922,7 +2043,9 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
                   ? "Updating total…"
                   : isPrepaid
                     ? `Pay ₹${rupees(total)} securely`
-                    : "Place COD order"}
+                    : isPartial
+                      ? `Pay ₹${PARTIAL_COD_ADVANCE} now · ₹${rupees(partialRemainder)} on delivery`
+                      : "Place COD order"}
             </button>
           </div>
           <p className="mt-2 flex items-center justify-center gap-1.5 text-center text-[11px] text-gray-500">

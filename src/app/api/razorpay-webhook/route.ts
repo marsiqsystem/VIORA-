@@ -170,7 +170,12 @@ async function recoverOrphan({
           marketingConsent: false,
           details: {
             ...(pending.details || {}),
-            paymentMethod: "PREPAID",
+            // Honour the method the shopper actually chose. A partial-COD order
+            // paid a ₹150 advance online, so if we rebuilt it as full PREPAID the
+            // courier would never collect the remaining cash. The checkout route
+            // re-derives the remainder itself from the Wix total.
+            paymentMethod:
+              (pending.details as any)?.paymentMethod === "PARTIAL" ? "PARTIAL" : "PREPAID",
             razorpayPaymentId: paymentId,
             razorpayAmount: String(amount.toFixed(2)),
             razorpayOrderId: orderId,

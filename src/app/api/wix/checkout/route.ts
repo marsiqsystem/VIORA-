@@ -4,7 +4,17 @@ import { sendOrderConfirmationEmail } from "@/lib/orderEmail";
 import { sendServerCapi } from "@/lib/metaCapiServer";
 import { readCookieRaw } from "@/lib/metaFbc";
 import { slugFromUrl } from "@/lib/metaCatalogId";
-import { COD_CHARGE, PREPAID_DISCOUNT, REVIEW_REWARD, VIORA_COINS, computeCoinsOrder, bestTierFor } from "@/lib/checkoutPricing";
+import {
+  COD_CHARGE,
+  PREPAID_DISCOUNT,
+  PARTIAL_COD_ADVANCE,
+  PARTIAL_COD_PAYMENT_LABEL,
+  partialCodEnabled,
+  REVIEW_REWARD,
+  VIORA_COINS,
+  computeCoinsOrder,
+  bestTierFor,
+} from "@/lib/checkoutPricing";
 import { consumeReviewReward } from "@/lib/crm/reviewReward";
 import {
   earn as earnCoins,
@@ -39,7 +49,7 @@ type CheckoutAddressPayload = {
   city: string;
   state: string;
   postalCode: string;
-  paymentMethod: "COD" | "PREPAID";
+  paymentMethod: "COD" | "PREPAID" | "PARTIAL";
   razorpayPaymentId?: string;
   // Sent by the browser for reference only. What was actually paid is always
   // read from Razorpay (see fetchRazorpayPayment below).
@@ -226,13 +236,35 @@ export async function POST(req: Request) {
     const city = normalizeText(details?.city);
     const state = normalizeText(details?.state);
     const postalCode = normalizeText(details?.postalCode);
-    const paymentMethod = details?.paymentMethod === "PREPAID" ? "PREPAID" : "COD";
+    const paymentMethod =
+      details?.paymentMethod === "PREPAID"
+        ? "PREPAID"
+        : details?.paymentMethod === "PARTIAL"
+          ? "PARTIAL"
+          : "COD";
+    // Partial COD: pays a flat ₹150 advance online NOW, the rest as cash on
+    // delivery. For money purposes it behaves like PREPAID (verify a real
+    // Razorpay payment) AND like COD (the courier collects the remainder) — these
+    // two flags carry that split through the rest of the route.
+    const isPartial = paymentMethod === "PARTIAL";
+    const isOnlinePaid = paymentMethod === "PREPAID" || isPartial; // a Razorpay payment to verify
+    const collectsCash = paymentMethod === "COD" || isPartial; // the courier collects cash
     const razorpayPaymentId = normalizeText(details?.razorpayPaymentId);
     const razorpayOrderId = normalizeText(details?.razorpayOrderId);
     // COD delivery + handling charge — the server's own figure. (It used to come
     // from the browser, as did the cash amount to collect, so a tampered request
-    // could set "collect ₹1" on a ₹599 order.)
+    // could set "collect ₹1" on a ₹599 order.) Partial COD carries NO ₹49 fee —
+    // it's charged at the flat selling price, split advance + remainder.
     const codCharge = paymentMethod === "COD" ? COD_CHARGE : 0;
+
+    // Partial COD disabled server-side: refuse it so a direct API call can't use
+    // it while it's turned off. (The browser already hides it.)
+    if (isPartial && !partialCodEnabled()) {
+      return NextResponse.json(
+        { error: "Partial COD isn't available right now. Please pay online or choose Cash on Delivery.", code: "PARTIAL_COD_OFF" },
+        { status: 422 }
+      );
+    }
     // Viora Coins spend request (client's ask; re-verified server-side below —
     // the balance is re-read and computeCoinsOrder recomputes the total).
     const coinsRequested = details?.useCoins === true;
@@ -273,7 +305,7 @@ export async function POST(req: Request) {
     let paymentUnverified = false;
     // KV was down, so this payment couldn't be locked to one order — don't seal it.
     let paymentClaimDegraded = false;
-    if (paymentMethod === "PREPAID") {
+    if (isOnlinePaid) {
       if (!razorpayPaymentId) {
         return NextResponse.json({ error: "Missing payment reference." }, { status: 400 });
       }
@@ -335,7 +367,9 @@ export async function POST(req: Request) {
     // Wix order after it's created. No-op unless COINS_ENABLED + a logged-in member
     // who actually has coins — so a normal order is completely unaffected.
     let coinsSpend: { contactId: string; allowed: number } | null = null;
-    if (coinsRequested && coinsEnabled() && coinsAskedRaw > 0) {
+    // Partial COD doesn't combine with Viora Coins in v1 — its total is a fixed
+    // flat price split advance + remainder, so coins are ignored for it.
+    if (coinsRequested && !isPartial && coinsEnabled() && coinsAskedRaw > 0) {
       try {
         const memberClient = await wixClientServer();
         const member = memberClient.auth.loggedIn()
@@ -375,11 +409,23 @@ export async function POST(req: Request) {
       postalCode,
     };
 
+    const paymentMethodLabel =
+      paymentMethod === "COD"
+        ? "Cash on Delivery"
+        : isPartial
+          ? PARTIAL_COD_PAYMENT_LABEL
+          : "Prepaid (Razorpay)";
     const customFields: { title: string; value: string }[] = [
-      { title: "Payment Method", value: paymentMethod === "COD" ? "Cash on Delivery" : "Prepaid (Razorpay)" },
+      { title: "Payment Method", value: paymentMethodLabel },
       { title: "Customer Phone", value: phone },
       ...(razorpayPaymentId
         ? [{ title: "Razorpay Payment ID", value: razorpayPaymentId }]
+        : []),
+      // For a partial order the online amount is the ₹150 advance, not the order
+      // total — record it under its own clear title. (The pipeline detects a
+      // partial order by this field; see extractOrderInfo.)
+      ...(isPartial && verifiedPaid != null
+        ? [{ title: "Partial COD Advance", value: `₹${verifiedPaid.toFixed(2)} paid online (non-refundable)` }]
         : []),
       ...(verifiedPaid != null
         ? [{ title: "Amount Paid (Razorpay)", value: `₹${verifiedPaid.toFixed(2)}` }]
@@ -406,9 +452,13 @@ export async function POST(req: Request) {
         buyerNote:
           paymentMethod === "COD"
             ? `Payment: Cash on Delivery (COD). Phone: ${phone}. Pincode: ${postalCode}.`
-            : `Payment: Prepaid (Razorpay). Phone: ${phone}. Pincode: ${postalCode}.${
-                razorpayPaymentId ? ` Razorpay Payment ID: ${razorpayPaymentId}.` : ""
-              }${verifiedPaid != null ? ` Amount paid via Razorpay: ₹${verifiedPaid.toFixed(2)}.` : ""}`,
+            : isPartial
+              ? `Payment: Partial COD. Phone: ${phone}. Pincode: ${postalCode}.${
+                  verifiedPaid != null ? ` Advance paid online: ₹${verifiedPaid.toFixed(2)} (non-refundable).` : ""
+                }${razorpayPaymentId ? ` Razorpay Payment ID: ${razorpayPaymentId}.` : ""} Remainder collected as cash on delivery.`
+              : `Payment: Prepaid (Razorpay). Phone: ${phone}. Pincode: ${postalCode}.${
+                  razorpayPaymentId ? ` Razorpay Payment ID: ${razorpayPaymentId}.` : ""
+                }${verifiedPaid != null ? ` Amount paid via Razorpay: ₹${verifiedPaid.toFixed(2)}.` : ""}`,
         customFields,
       } as any
     );
@@ -459,7 +509,9 @@ export async function POST(req: Request) {
       coinsSpend && Number.isFinite(checkoutSubtotal)
         ? computeCoinsOrder({
             productSubtotal: checkoutSubtotal,
-            paymentMethod,
+            // Coins never apply to a partial order (coinsSpend is null for it), so
+            // this is only ever PREPAID or COD — narrow for the type.
+            paymentMethod: paymentMethod === "PREPAID" ? "PREPAID" : "COD",
             coins: coinsSpend.allowed,
             ladderPercent: bestTierFor(checkoutSubtotal)?.percent || 0,
           })
@@ -471,10 +523,15 @@ export async function POST(req: Request) {
     // tampered amount, a price that changed, or coins that no longer exist) still
     // becomes an order — the customer did pay something — but it's flagged, gets no
     // silent discount, and isn't marked fully paid.
-    const expectedPaid = coinsBreakdown ? coinsBreakdown.finalTotal : checkoutTotal - PREPAID_DISCOUNT;
+    // Partial COD: the online charge is the flat ₹150 advance, nothing more.
+    const expectedPaid = isPartial
+      ? PARTIAL_COD_ADVANCE
+      : coinsBreakdown
+        ? coinsBreakdown.finalTotal
+        : checkoutTotal - PREPAID_DISCOUNT;
     const paymentShortfall =
       verifiedPaid != null &&
-      Number.isFinite(coinsBreakdown ? coinsBreakdown.finalTotal : checkoutTotal) &&
+      (isPartial || Number.isFinite(coinsBreakdown ? coinsBreakdown.finalTotal : checkoutTotal)) &&
       verifiedPaid < expectedPaid - 1;
     if (paymentShortfall) {
       console.error(
@@ -491,6 +548,10 @@ export async function POST(req: Request) {
     // COD: the cash to collect, stamped now so the CRM/courier read it race-proof —
     // before the fee/discount draft edit below commits. For a coins order it's the
     // Style-A finalTotal (₹49 already baked in); otherwise Wix total + the ₹49 fee.
+    // The confirmed online advance for a partial order (₹150; 0 if Razorpay was
+    // unreachable and we couldn't verify it — then the courier collects the whole
+    // order and the order is flagged UNVERIFIED).
+    const partialAdvance = isPartial ? Number((verifiedPaid ?? 0).toFixed(2)) : 0;
     const codAmount =
       paymentMethod === "COD"
         ? coinsBreakdown
@@ -498,7 +559,13 @@ export async function POST(req: Request) {
           : Number.isFinite(checkoutTotal) && checkoutTotal > 0
             ? (checkoutTotal + codCharge).toFixed(2)
             : ""
-        : "";
+        : isPartial
+          ? // Remainder = the flat order total minus the advance we actually took
+            // online. No ₹49 fee on a partial order.
+            Number.isFinite(checkoutTotal) && checkoutTotal > 0
+            ? Math.max(0, Number((checkoutTotal - partialAdvance).toFixed(2))).toFixed(2)
+            : ""
+          : "";
     if (codAmount) customFields.push({ title: "COD Amount to Collect", value: `₹${codAmount}` });
 
     // Seal the payment mode + amount to this checkout (see src/lib/crm/paymentSeal.js).
@@ -506,8 +573,11 @@ export async function POST(req: Request) {
     // checks out, so fields a browser writes onto a Wix checkout count for nothing.
     // Underpaid or unverified prepaid orders get no seal → treated as COD for the
     // full Wix total until someone checks Razorpay.
+    // A partial order is sealed as COD for the REMAINDER — that's what the courier
+    // collects. The ₹150 advance is recorded as a Wix payment separately below, so
+    // the pipeline/courier never try to collect it again.
     const seal =
-      paymentMethod === "COD"
+      collectsCash
         ? codAmount
           ? makePaymentSeal({ checkoutId, mode: "COD", amount: codAmount })
           : ""
@@ -542,7 +612,7 @@ export async function POST(req: Request) {
     }
     // The payment now belongs to this order for good.
     pendingPaymentClaim = "";
-    if (paymentMethod === "PREPAID" && razorpayPaymentId) {
+    if (isOnlinePaid && razorpayPaymentId) {
       await rememberPaymentOrder(razorpayPaymentId, orderId);
     }
 
@@ -838,6 +908,32 @@ export async function POST(req: Request) {
       }
     }
 
+    // Partial COD: record the ₹150 advance as a payment so the Wix order shows
+    // ₹150 paid and a remaining balance (the cash the courier collects). The order
+    // is NOT marked fully paid — paymentMarkedPaid stays false — so it keeps
+    // behaving as a COD order for the remainder.
+    if (isPartial && verifiedPaid != null && verifiedPaid > 0) {
+      try {
+        await (wixClient.orderTransactions as any).addPayments(orderId, [
+          {
+            amount: { amount: verifiedPaid.toFixed(2) },
+            regularPaymentDetails: {
+              offlinePayment: true,
+              status: "APPROVED",
+              paymentMethod: "Razorpay",
+              providerTransactionId: razorpayPaymentId,
+            },
+          },
+        ]);
+      } catch (payErr) {
+        console.error(
+          `Failed to record the ₹${verifiedPaid.toFixed(2)} partial-COD advance on order ${orderId} ` +
+            `(payment ${razorpayPaymentId}) — record it manually:`,
+          payErr
+        );
+      }
+    }
+
     // Send our own branded confirmation email (correct amount + payment status).
     // Wix's automatic order email should be turned off in the dashboard so the
     // customer doesn't also receive the misleading "pay cash to courier" one.
@@ -950,6 +1046,11 @@ export async function POST(req: Request) {
         orderDate,
         paymentMethod,
         amount: (Number.isFinite(emailAmount) ? emailAmount : 0).toFixed(2),
+        // Partial COD: show the split — ₹150 paid online (non-refundable) and the
+        // remainder due in cash on delivery.
+        ...(isPartial
+          ? { partialAdvance: partialAdvance.toFixed(2), partialRemainder: codAmount || undefined }
+          : {}),
         razorpayPaymentId: razorpayPaymentId || undefined,
         items,
         summary,

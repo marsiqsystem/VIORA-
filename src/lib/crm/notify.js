@@ -203,9 +203,16 @@ async function buildConfirmV2Params(o) {
   if (line.length < 12 || /^(near|bus stand|market|chowk|main road)\b/i.test(line)) {
     issues.push("share a nearby landmark along with your address for a smooth delivery");
   }
-  const smart = issues.length
+  // Partial COD: the customer already paid a non-refundable advance online, and
+  // the amount above (o.amount) is the REMAINDER collected on delivery. Lead the
+  // smart-check line with that context so the confirmation is unambiguous.
+  const advance = Number(String(o.partialCodAdvance ?? "").replace(/[^\d.]/g, "")) || 0;
+  const partialNote = advance > 0
+    ? `💳 ₹${advance.toLocaleString("en-IN")} already paid online (non-refundable) — please keep ₹${amtText} ready for delivery. `
+    : "";
+  const smart = partialNote + (issues.length
     ? "🔎 Quick check before we ship — please " + issues.join(", and ") + "."
-    : "✅ Your address looks complete — just tap Confirm to proceed.";
+    : "✅ Your address looks complete — just tap Confirm to proceed.");
 
   return [o.name, o.orderId, item, qtyText, amtText, prettyPayment(o.paymentMode), addrText, smart];
 }

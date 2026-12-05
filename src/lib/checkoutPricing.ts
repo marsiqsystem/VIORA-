@@ -8,6 +8,30 @@
 export const PREPAID_DISCOUNT = 25;
 export const COD_CHARGE = 49;
 
+// ---- Partial COD ------------------------------------------------------------
+// A third payment option: the customer pays a flat, NON-REFUNDABLE advance online
+// now, and the REST is collected as cash on delivery. No ₹49 COD fee and no ₹25
+// prepaid discount — the order is charged at the flat selling price, split as
+// (advance now) + (remainder on delivery).
+//
+// Why: the paid advance removes the "free to refuse at the door" incentive, so
+// both the RTO rate AND the RTO cost drop. It is offered as a third option in
+// normal ("green") areas, and is the ONLY cash-collecting option in force-prepaid
+// ("red") areas (full COD stays blocked there, prepaid + partial remain).
+//
+// Kill switch: PARTIAL_COD_OFF=1 (server) / NEXT_PUBLIC_PARTIAL_COD_OFF=1 (client).
+export const PARTIAL_COD_ADVANCE = 150;
+
+// Written as the Wix order's "Payment Method" custom field for a partial order.
+// MUST read as COD to the pipeline's sealedPayment() (it keys PREPAID on the words
+// prepaid/razorpay/online), so the courier collects the remainder as cash — keep
+// those words OUT of this label.
+export const PARTIAL_COD_PAYMENT_LABEL = "Cash on Delivery (Partial — advance paid)";
+
+/** Server-side partial-COD kill switch. */
+export const partialCodEnabled = () =>
+  String(process.env.PARTIAL_COD_OFF || "").trim() !== "1";
+
 // ---- Spend ladder -----------------------------------------------------------
 // Two Wix coupons. Wix allows ONE coupon per order, so the steps never stack.
 // Change these together with the coupons' settings in Wix.

@@ -471,6 +471,15 @@ function extractOrderInfo(body, defaultCountryCode = "91") {
     // For prepaid, this is the online-paid amount (₹549), not the ₹599 subtotal.
     amount: extractBillableAmount(order, b, paymentMode),
     paymentMode,
+    // Partial COD: the non-refundable advance already paid online (undefined on a
+    // normal order). The order is still COD for the REMAINDER — `amount` above is
+    // that remainder — so every courier/collection rule keeps working; this is
+    // only extra context for the dashboard and the confirmation message.
+    partialCodAdvance: (() => {
+      const raw = customFieldValue(order, "partial cod advance") ?? customFieldValue(b, "partial cod advance");
+      const n = Number(String(raw ?? "").replace(/[^\d.]/g, ""));
+      return Number.isFinite(n) && n > 0 ? n : undefined;
+    })(),
     product,
     productId: first.productId,
     productImage: first.image,

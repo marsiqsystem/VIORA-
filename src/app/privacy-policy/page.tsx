@@ -56,7 +56,9 @@ const PrivacyPolicyPage = () => (
         </li>
         <li>
           <strong>Order details:</strong> what you bought, how you paid (we never see or store your card details),
-          delivery status, and any exchange request and photo you send.
+          delivery status, and any exchange request and photo you send. If you choose <strong>Partial COD</strong>, we
+          record the ₹150 non-refundable advance you pay online — see the{" "}
+          <a href="/exchange-policy">Exchange &amp; Refund Policy</a> for how that advance works.
         </li>
         <li>
           <strong>Account details</strong> if you sign up, and <strong>reviews and photos</strong> you post.
