@@ -60,6 +60,7 @@ type Message = {
   template?: boolean;
   error?: { code?: number | null; title?: string; details?: string } | null; // Meta failure reason on a failed send
   location?: { lat: number; long: number; name?: string; address?: string };
+  contacts?: Array<{ name: string; phones: Array<{ phone: string; waId?: string; type?: string }> }>; // shared vCard card(s)
   quoted?: { id: string; text: string; dir: "in" | "out" }; // snapshot of a quoted msg (outbound reply)
   quotedId?: string; // id of a quoted msg (inbound reply) — resolved from the thread
   referral?: Referral | null; // set when THIS inbound message came from a Click-to-WhatsApp ad
@@ -362,10 +363,16 @@ export default function InboxPage() {
   const videoRef = useRef<HTMLInputElement | null>(null);
   const docRef = useRef<HTMLInputElement | null>(null);
   const audioRef = useRef<HTMLInputElement | null>(null);
+  const addMoreRef = useRef<HTMLInputElement | null>(null);  // "+ Add" inside the preview tray
   const lastConvSig = useRef<string>("");   // skip re-render when a poll returns identical data
   const lastThreadSig = useRef<string>("");
   const [lightbox, setLightbox] = useState<string | null>(null);  // full-screen image viewer
   const [dragOver, setDragOver] = useState(false);                // drag-and-drop file overlay
+  // Pre-send preview tray (WhatsApp-style): files wait here with per-item
+  // captions until the operator taps Send. Each item keeps a local object URL
+  // for the thumbnail (revoked when the tray clears).
+  const [pending, setPending] = useState<Array<{ id: string; file: File; url: string; caption: string; kind: string }>>([]);
+  const [pendingIdx, setPendingIdx] = useState(0);                // which tray item is shown large
   const [highlightId, setHighlightId] = useState<string | null>(null); // flash a jumped-to message
   const [atBottom, setAtBottom] = useState(true);                 // show the scroll-to-latest button
   const prevUnreadRef = useRef<number>(-1);                        // detect newly-arrived messages
@@ -549,20 +556,22 @@ export default function InboxPage() {
   // Each file is uploaded to Meta then sent by media id. Several images can be
   // picked and sent in one go; the typed caption and any reply quote attach to
   // the first item only (WhatsApp-style). Reconciles once at the end.
-  const sendAttachments = useCallback(async (files: File[]) => {
+  const sendAttachments = useCallback(async (files: File[], perCaptions?: string[]) => {
     const phone = activeRef.current;
     if (!files.length || !phone || uploading) return;
     setUploading(true);
     setSendError("");
     setAttachOpen(false);
-    const caption0 = draft.trim();
+    // When captions are supplied (from the preview tray) each file carries its
+    // own; otherwise the typed draft attaches to the first item (WhatsApp-style).
+    const caption0 = perCaptions ? "" : draft.trim();
     const rt = replyTo;
-    setDraft("");
+    if (!perCaptions) setDraft("");
     setReplyTo(null);
     try {
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
-        const caption = i === 0 ? caption0 : "";
+        const caption = perCaptions ? (perCaptions[i] || "").trim() : (i === 0 ? caption0 : "");
         const quoted = i === 0 && rt ? { id: rt.id, text: String(rt.text || "").slice(0, 140), dir: rt.dir } : undefined;
         const form = new FormData();
         form.append("file", file);
@@ -598,12 +607,68 @@ export default function InboxPage() {
     }
   }, [draft, uploading, replyTo, api, loadThread, loadConvs]);
 
-  const sendAttachment = useCallback((file: File) => sendAttachments([file]), [sendAttachments]);
+  // Classify a picked file so the tray/optimistic bubble shows the right icon.
+  const kindOf = useCallback((file: File): string => {
+    const t = file.type || "";
+    if (t.startsWith("image/")) return "image";
+    if (t.startsWith("video/")) return "video";
+    if (t.startsWith("audio/")) return "audio";
+    return "document";
+  }, []);
 
-  // Route dropped / pasted files straight into the attachment sender.
-  const handleFiles = useCallback((files: FileList | File[]) => {
+  // Queue picked/dropped/pasted files into the pre-send preview tray (instead of
+  // sending immediately) so the operator can review, caption and remove them —
+  // exactly like WhatsApp's attachment preview.
+  const queueFiles = useCallback((files: FileList | File[]) => {
     const arr = Array.from(files);
-    if (arr.length) sendAttachments(arr);
+    if (!arr.length) return;
+    setAttachOpen(false);
+    setPending((prev) => {
+      const add = arr.map((file, i) => ({
+        id: `pf_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}`,
+        file,
+        url: URL.createObjectURL(file),
+        caption: "",
+        kind: kindOf(file),
+      }));
+      const next = [...prev, ...add];
+      setPendingIdx(prev.length); // focus the first newly-added item
+      return next;
+    });
+  }, [kindOf]);
+
+  const handleFiles = queueFiles;
+
+  // Remove one item from the tray (revoking its object URL to free memory).
+  const removePending = useCallback((id: string) => {
+    setPending((prev) => {
+      const gone = prev.find((p) => p.id === id);
+      if (gone) URL.revokeObjectURL(gone.url);
+      const next = prev.filter((p) => p.id !== id);
+      setPendingIdx((idx) => Math.max(0, Math.min(idx, next.length - 1)));
+      return next;
+    });
+  }, []);
+
+  // Discard the whole tray without sending.
+  const clearPending = useCallback(() => {
+    setPending((prev) => {
+      prev.forEach((p) => URL.revokeObjectURL(p.url));
+      return [];
+    });
+    setPendingIdx(0);
+  }, []);
+
+  // Send everything in the tray (each item with its own caption), then clear it.
+  const sendPending = useCallback(() => {
+    setPending((prev) => {
+      if (prev.length) {
+        sendAttachments(prev.map((p) => p.file), prev.map((p) => p.caption));
+        prev.forEach((p) => URL.revokeObjectURL(p.url));
+      }
+      return [];
+    });
+    setPendingIdx(0);
   }, [sendAttachments]);
 
   // Scroll to, and briefly flash, a quoted message when its preview is tapped.
@@ -1183,6 +1248,20 @@ export default function InboxPage() {
                 const isSticker = m.type === "sticker" && !!m.mediaId;
                 const isDoc = m.type === "document";
                 const isLocation = m.type === "location" && !!m.location;
+                const isContacts = m.type === "contacts" && !!m.contacts?.length;
+                // A message type the Cloud API can't deliver the content of
+                // (polls, view-once expiry, newer features). No media/text to show.
+                // Also catches old-format bubbles stored before this fix (raw
+                // "[contacts]" / "[unsupported]" text, no structured field).
+                const bracketToken = !!m.text && /^\[[a-z_]+\]$/i.test(m.text);
+                const isUnsupported =
+                  !isImage && !isVideo && !isAudio && !isSticker && !isDoc && !isLocation && !isContacts &&
+                  (m.type === "unsupported" || m.type === "order" || m.type === "system" ||
+                    m.type === "contacts" || bracketToken);
+                const unsupportedLabel =
+                  m.type === "contacts" ? "👤 Contact card"
+                    : m.text && !bracketToken ? m.text
+                    : "⚠️ Unsupported message — open in WhatsApp app";
                 // Photo, video and sticker render as edge-to-edge tiles (padding 4).
                 const isTile = isImage || isVideo || isSticker;
                 const proxy = m.mediaId
@@ -1196,7 +1275,7 @@ export default function InboxPage() {
                   m.text === "🌟 Sticker" ||
                   m.text === "📍 Location" ||
                   m.text === `📄 ${m.filename || "Document"}`;
-                const caption = m.text && !placeholder ? m.text : "";
+                const caption = m.text && !placeholder && !isContacts && !isUnsupported ? m.text : "";
                 // Quoted preview: an outbound reply carries a snapshot; an inbound
                 // reply carries only the quoted id, resolved from the thread here.
                 const quotedPreview =
@@ -1299,8 +1378,31 @@ export default function InboxPage() {
                             <span style={{ fontWeight: 600, wordBreak: "break-all" }}>{m.filename || "Document"}</span>
                           </a>
                         )}
+                        {isContacts && m.contacts!.map((ct, ci) => {
+                          const digits = (ct.phones[0]?.phone || "").replace(/[^\d]/g, "");
+                          return (
+                            <div key={ci} style={{ display: "flex", alignItems: "center", gap: 9, padding: "4px 2px 6px", borderTop: ci > 0 ? `1px solid ${C.border}` : "none" }}>
+                              <span style={{ width: 34, height: 34, borderRadius: "50%", background: C.cream2, display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 18, flexShrink: 0 }}>👤</span>
+                              <span style={{ minWidth: 0, flex: 1 }}>
+                                <span style={{ display: "block", fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{ct.name}</span>
+                                {ct.phones[0]?.phone && (
+                                  <span style={{ display: "block", fontSize: 12.5, color: C.sub }}>{ct.phones[0].phone}</span>
+                                )}
+                                <span style={{ display: "flex", gap: 12, marginTop: 3 }}>
+                                  {digits && <a href={`tel:+${digits}`} style={{ fontSize: 12, color: C.goldDark, fontWeight: 600, textDecoration: "none" }}>📞 Call</a>}
+                                  {digits && <a href={`https://wa.me/${digits}`} target="_blank" rel="noreferrer" style={{ fontSize: 12, color: C.goldDark, fontWeight: 600, textDecoration: "none" }}>💬 Message</a>}
+                                </span>
+                              </span>
+                            </div>
+                          );
+                        })}
+                        {isUnsupported && (
+                          <div style={{ display: "flex", alignItems: "center", gap: 7, color: C.sub, fontStyle: "italic", padding: "2px 2px 4px" }}>
+                            <span>{unsupportedLabel}</span>
+                          </div>
+                        )}
                         <div style={{ padding: isTile ? "4px 7px 2px" : 0 }}>
-                          {linkify(caption || (isTile || isAudio || isDoc || isLocation ? "" : m.text))}
+                          {linkify(caption || (isTile || isAudio || isDoc || isLocation || isContacts || isUnsupported ? "" : m.text))}
                           <span style={{ float: "right", marginLeft: 10, marginTop: 6, fontSize: 10, color: C.sub, display: "inline-flex", gap: 4, alignItems: "center" }}>
                             {starred.includes(m.id) && <span title="Starred" style={{ fontSize: 11 }}>⭐</span>}
                             <button onClick={(e) => { e.stopPropagation(); setMsgMenuId((cur) => (cur === m.id ? null : m.id)); }} title="Message options" style={{ background: "transparent", border: "none", cursor: "pointer", fontSize: 13, color: C.sub, padding: 0, lineHeight: 1 }}>⋮</button>
@@ -1325,13 +1427,13 @@ export default function InboxPage() {
               {sendError && <div style={{ color: "#c0392b", fontSize: 12, marginBottom: 8 }}>{sendError}</div>}
               {/* hidden pickers — available whether or not the window is open */}
               <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" multiple style={{ display: "none" }}
-                onChange={(e) => { const fs = Array.from(e.target.files || []); if (fs.length) sendAttachments(fs); e.target.value = ""; }} />
-              <input ref={videoRef} type="file" accept="video/mp4,video/3gpp" style={{ display: "none" }}
-                onChange={(e) => { const f = e.target.files?.[0]; if (f) sendAttachment(f); e.target.value = ""; }} />
-              <input ref={docRef} type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,application/pdf" style={{ display: "none" }}
-                onChange={(e) => { const f = e.target.files?.[0]; if (f) sendAttachment(f); e.target.value = ""; }} />
-              <input ref={audioRef} type="file" accept="audio/mpeg,audio/aac,audio/mp4,audio/ogg,audio/amr,.mp3,.m4a,.aac,.ogg" style={{ display: "none" }}
-                onChange={(e) => { const f = e.target.files?.[0]; if (f) sendAttachment(f); e.target.value = ""; }} />
+                onChange={(e) => { const fs = Array.from(e.target.files || []); if (fs.length) queueFiles(fs); e.target.value = ""; }} />
+              <input ref={videoRef} type="file" accept="video/mp4,video/3gpp" multiple style={{ display: "none" }}
+                onChange={(e) => { const fs = Array.from(e.target.files || []); if (fs.length) queueFiles(fs); e.target.value = ""; }} />
+              <input ref={docRef} type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,application/pdf" multiple style={{ display: "none" }}
+                onChange={(e) => { const fs = Array.from(e.target.files || []); if (fs.length) queueFiles(fs); e.target.value = ""; }} />
+              <input ref={audioRef} type="file" accept="audio/mpeg,audio/aac,audio/mp4,audio/ogg,audio/amr,.mp3,.m4a,.aac,.ogg" multiple style={{ display: "none" }}
+                onChange={(e) => { const fs = Array.from(e.target.files || []); if (fs.length) queueFiles(fs); e.target.value = ""; }} />
 
               {replyTo && (
                 <div style={{ display: "flex", alignItems: "center", gap: 8, background: C.cream2, borderLeft: `3px solid ${C.gold}`, borderRadius: 8, padding: "6px 10px", marginBottom: 8 }}>
@@ -1494,6 +1596,90 @@ export default function InboxPage() {
           </div>
         </div>
       )}
+
+      {/* Pre-send preview tray — review / caption / remove picked files before
+          they go out, WhatsApp-style. Supports many images / videos / docs. */}
+      {pending.length > 0 && (() => {
+        const idx = Math.min(pendingIdx, pending.length - 1);
+        const cur = pending[idx];
+        const setCap = (v: string) =>
+          setPending((prev) => prev.map((p, i) => (i === idx ? { ...p, caption: v } : p)));
+        return (
+          <div style={{ position: "fixed", inset: 0, zIndex: 10500, background: "rgba(27,18,24,.55)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+            <div style={{ background: "#fff", borderRadius: 16, width: "100%", maxWidth: 560, maxHeight: "90vh", display: "flex", flexDirection: "column", overflow: "hidden", boxShadow: "0 16px 50px rgba(0,0,0,.35)" }}>
+              {/* header */}
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 16px", borderBottom: `1px solid ${C.border}` }}>
+                <span style={{ fontWeight: 700, color: C.plum, fontSize: 15 }}>
+                  {pending.length === 1 ? "Send file" : `Send ${pending.length} files`}
+                </span>
+                <button onClick={clearPending} title="Cancel" style={{ background: "transparent", border: "none", fontSize: 24, lineHeight: 1, cursor: "pointer", color: C.sub }}>×</button>
+              </div>
+              {/* large preview of the current item */}
+              <div style={{ flex: 1, minHeight: 220, background: C.cream2, display: "flex", alignItems: "center", justifyContent: "center", padding: 16, overflow: "hidden" }}>
+                {cur.kind === "image" && (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={cur.url} alt={cur.file.name} style={{ maxWidth: "100%", maxHeight: "46vh", objectFit: "contain", borderRadius: 10 }} />
+                )}
+                {cur.kind === "video" && (
+                  // eslint-disable-next-line jsx-a11y/media-has-caption
+                  <video src={cur.url} controls style={{ maxWidth: "100%", maxHeight: "46vh", borderRadius: 10, background: "#000" }} />
+                )}
+                {cur.kind === "audio" && (
+                  <div style={{ textAlign: "center" }}>
+                    <div style={{ fontSize: 46 }}>🎵</div>
+                    <div style={{ fontSize: 13, color: C.sub, margin: "6px 0 10px", wordBreak: "break-all" }}>{cur.file.name}</div>
+                    {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+                    <audio src={cur.url} controls style={{ width: 260, maxWidth: "100%" }} />
+                  </div>
+                )}
+                {cur.kind === "document" && (
+                  <div style={{ textAlign: "center" }}>
+                    <div style={{ fontSize: 56 }}>📄</div>
+                    <div style={{ fontSize: 13.5, color: C.text, marginTop: 8, wordBreak: "break-all", fontWeight: 600 }}>{cur.file.name}</div>
+                    <div style={{ fontSize: 12, color: C.sub, marginTop: 2 }}>{(cur.file.size / 1024).toFixed(0)} KB</div>
+                  </div>
+                )}
+              </div>
+              {/* caption for the current item */}
+              <div style={{ padding: "10px 14px 6px" }}>
+                <input
+                  value={cur.caption}
+                  onChange={(e) => setCap(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); sendPending(); } }}
+                  placeholder={cur.kind === "audio" ? "Audio (no caption)" : "Add a caption…"}
+                  disabled={cur.kind === "audio"}
+                  style={{ width: "100%", padding: "10px 12px", borderRadius: 20, border: `1px solid ${C.border}`, fontSize: 14, fontFamily: "inherit", boxSizing: "border-box", opacity: cur.kind === "audio" ? 0.5 : 1 }}
+                />
+              </div>
+              {/* filmstrip + add-more */}
+              <div style={{ display: "flex", gap: 8, alignItems: "center", padding: "6px 14px 12px", overflowX: "auto" }}>
+                {pending.map((p, i) => (
+                  <div key={p.id} style={{ position: "relative", flexShrink: 0 }}>
+                    <button onClick={() => setPendingIdx(i)} title={p.file.name}
+                      style={{ width: 52, height: 52, borderRadius: 9, border: i === idx ? `2px solid ${C.gold}` : `1px solid ${C.border}`, background: C.cream2, cursor: "pointer", overflow: "hidden", padding: 0, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 22 }}>
+                      {p.kind === "image"
+                        // eslint-disable-next-line @next/next/no-img-element
+                        ? <img src={p.url} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                        : p.kind === "video" ? "🎥" : p.kind === "audio" ? "🎵" : "📄"}
+                    </button>
+                    <button onClick={() => removePending(p.id)} title="Remove"
+                      style={{ position: "absolute", top: -6, right: -6, width: 20, height: 20, borderRadius: "50%", border: "none", background: "#c0392b", color: "#fff", fontSize: 13, lineHeight: 1, cursor: "pointer" }}>×</button>
+                  </div>
+                ))}
+                <button onClick={() => addMoreRef.current?.click()} title="Add more"
+                  style={{ width: 52, height: 52, borderRadius: 9, border: `1px dashed ${C.gold}`, background: "transparent", color: C.plum, fontSize: 24, cursor: "pointer", flexShrink: 0 }}>＋</button>
+                <button onClick={sendPending} disabled={uploading}
+                  style={{ marginLeft: "auto", ...btn(C.plum), width: "auto", padding: "11px 22px", opacity: uploading ? 0.6 : 1, flexShrink: 0 }}>
+                  {uploading ? "Sending…" : `Send${pending.length > 1 ? ` (${pending.length})` : ""}`}
+                </button>
+              </div>
+            </div>
+            <input ref={addMoreRef} type="file" multiple style={{ display: "none" }}
+              accept="image/jpeg,image/png,image/webp,video/mp4,video/3gpp,audio/mpeg,audio/aac,audio/mp4,audio/ogg,audio/amr,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt"
+              onChange={(e) => { const fs = Array.from(e.target.files || []); if (fs.length) queueFiles(fs); e.target.value = ""; }} />
+          </div>
+        );
+      })()}
 
       {/* image lightbox — full-screen viewer with a download button */}
       {lightbox && (

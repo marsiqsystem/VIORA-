@@ -235,9 +235,55 @@ function inboundText(msg) {
       // chosen emoji in msg.reaction.emoji (empty string when the reaction is
       // removed). Show the emoji itself instead of a bare "[reaction]" label.
       return msg.reaction?.emoji ? `Reacted ${msg.reaction.emoji}` : "↩️ Removed reaction";
+    case "contacts": {
+      // Customer shared one or more contact (vCard) cards.
+      const list = Array.isArray(msg.contacts) ? msg.contacts : [];
+      const first = list[0];
+      const nm =
+        first?.name?.formatted_name ||
+        [first?.name?.first_name, first?.name?.last_name].filter(Boolean).join(" ") ||
+        first?.phones?.[0]?.phone ||
+        "Contact";
+      return list.length > 1 ? `👤 ${nm} +${list.length - 1} more` : `👤 ${nm}`;
+    }
+    case "order":
+      // WhatsApp cart/order message (product enquiry). Summarise item count.
+      return `🛒 Order (${(msg.order?.product_items || []).length || "?"} item${
+        (msg.order?.product_items || []).length === 1 ? "" : "s"
+      })`;
+    case "system":
+      // Account-level notice (e.g. customer changed their WhatsApp number).
+      return msg.system?.body ? `ℹ️ ${msg.system.body}` : "ℹ️ System message";
+    case "request_welcome":
+      return "👋 Opened the chat";
     default:
-      return msg?.type ? `[${msg.type}]` : "";
+      // Any type the Cloud API can't deliver the content of (polls, view-once
+      // expiry, newer features, etc.) arrives as type "unsupported". Show a
+      // clean, friendly label instead of a raw "[unsupported]" token.
+      return "⚠️ Unsupported message";
   }
+}
+
+/**
+ * Extract shared contact (vCard) cards off an inbound `contacts` message so the
+ * inbox can render a tappable contact card (name + phone + call/message).
+ * Returns null for any non-contacts message.
+ */
+function inboundContacts(msg) {
+  if (msg?.type !== "contacts" || !Array.isArray(msg.contacts) || !msg.contacts.length) return null;
+  const cards = msg.contacts
+    .map((c) => {
+      const name =
+        c?.name?.formatted_name ||
+        [c?.name?.first_name, c?.name?.last_name].filter(Boolean).join(" ") ||
+        "";
+      const phones = (c?.phones || [])
+        .map((p) => ({ phone: p?.phone || "", waId: p?.wa_id || "", type: p?.type || "" }))
+        .filter((p) => p.phone);
+      return { name: name || phones[0]?.phone || "Contact", phones };
+    })
+    .filter((c) => c.phones.length || c.name);
+  return cards.length ? cards : null;
 }
 
 /**
@@ -345,6 +391,7 @@ async function ingestWebhook(body) {
           const text = inboundText(msg);
           const media = inboundMedia(msg);
           const location = inboundLocation(msg);
+          const contacts = inboundContacts(msg);
           // Click-to-WhatsApp ad attribution: when present, this message is the
           // moment the customer arrived FROM a Facebook/Instagram ad or post.
           const referral = inboundReferral(msg);
@@ -363,6 +410,7 @@ async function ingestWebhook(body) {
               ? { mediaId: media.mediaId, mime: media.mime, filename: media.filename }
               : {}),
             ...(location ? { location } : {}),
+            ...(contacts ? { contacts } : {}),
             ...(quotedId ? { quotedId } : {}),
             ...(referral ? { referral } : {}),
           });
