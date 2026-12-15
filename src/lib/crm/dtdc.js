@@ -222,7 +222,9 @@ function buildBookingPayload(o) {
     destination_details: {
       name: (o.name || "Customer").trim(),
       phone: tenDigitPhone(o.phone),
-      alternate_phone: "",
+      // Customer's alternate contact (from the order, when the operator captured a
+      // second number) — DTDC's delivery agent can try it if the primary doesn't pick up.
+      alternate_phone: tenDigitPhone(o.altPhone || ""),
       address_line_1: [address.line1, address.line2].filter(Boolean).join(", ") || address.line1 || "",
       address_line_2: address.line3 || "",
       pincode: address.postalCode || "",
