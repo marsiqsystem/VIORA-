@@ -18,7 +18,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 30;
 
 const NUMERIC = new Set(["freight", "rtoCost", "goodsCost", "prepaidFee", "sellingPrice", "qty"]);
-const STRING = new Set(["status", "courier", "awb", "trackingUrl", "paymentReceived", "deliveryStatus", "transitStatus", "pickupStatus", "dCode", "colour", "waPhone"]);
+const STRING = new Set(["status", "courier", "awb", "trackingUrl", "paymentReceived", "deliveryStatus", "transitStatus", "pickupStatus", "dCode", "colour", "waPhone", "name"]);
 // Booleans the dashboard can toggle. `toShipCleared` hides a created order from
 // the "To Ship" tab once the operator has shipped it from the Velocity panel.
 const BOOLEAN = new Set(["toShipCleared"]);

@@ -177,6 +177,7 @@ export async function POST(req: NextRequest) {
     orderGuid: order.orderGuid,
     name: order.name,
     phone: order.phone,
+    email: order.email,
     amount: order.sellingPrice,
     paymentMode: order.paymentMode,
     product: order.product || order.dCode,

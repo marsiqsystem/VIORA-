@@ -994,7 +994,7 @@ function pickCarrierRate(velRates: any[], best: { carrier: string }[]): { carrie
 }
 
 type ShipModal = { o: Order; r: Reco; loading: boolean; carrier?: string; cost?: number; gst?: number; total?: number; err?: string } | null;
-type EditModal = { o: Order; sellingPrice: string; qty: string; colour: string; dCode: string; line1: string; line2: string; line3: string; city: string; state: string; postalCode: string } | null;
+type EditModal = { o: Order; name: string; sellingPrice: string; qty: string; colour: string; dCode: string; line1: string; line2: string; line3: string; city: string; state: string; postalCode: string } | null;
 
 // --- To Ship: orders CREATE-ONLY'd onto Velocity (status "created"), awaiting a
 // panel-ship. They leave the Ship Queue the moment they're created (no wallet
@@ -1236,7 +1236,7 @@ function ShipQueueTab({ orders, loading, apiKey, onChanged }: { orders: Order[];
   };
 
   const openEdit = (o: Order) => setEditM({
-    o, sellingPrice: String(o.sellingPrice ?? ""), qty: String(o.qty ?? 1), colour: o.colour || "", dCode: o.dCode || "",
+    o, name: o.name || "", sellingPrice: String(o.sellingPrice ?? ""), qty: String(o.qty ?? 1), colour: o.colour || "", dCode: o.dCode || "",
     line1: o.address?.line1 || "", line2: o.address?.line2 || "", line3: o.address?.line3 || "", city: o.address?.city || "", state: o.address?.state || "", postalCode: o.address?.postalCode || "",
   });
   const saveEdit = async () => {
@@ -1246,7 +1246,7 @@ function ShipQueueTab({ orders, loading, apiKey, onChanged }: { orders: Order[];
     try {
       await fetch(`/api/dashboard/update-order?key=${encodeURIComponent(apiKey)}`, {
         method: "POST", headers: { "Content-Type": "application/json", "x-inbox-key": apiKey },
-        body: JSON.stringify({ orderId: o.orderId, patch: { sellingPrice: editM.sellingPrice, qty: editM.qty, colour: editM.colour, dCode: editM.dCode } }),
+        body: JSON.stringify({ orderId: o.orderId, patch: { name: editM.name, sellingPrice: editM.sellingPrice, qty: editM.qty, colour: editM.colour, dCode: editM.dCode } }),
       });
       await fetch(`/api/dashboard/update-address?key=${encodeURIComponent(apiKey)}`, {
         method: "POST", headers: { "Content-Type": "application/json", "x-inbox-key": apiKey },
@@ -1396,6 +1396,7 @@ function ShipQueueTab({ orders, loading, apiKey, onChanged }: { orders: Order[];
       {editM && (
         <ModalShell onClose={() => setEditM(null)} title={`✏️ Edit #${editM.o.orderId}`}>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <div style={{ gridColumn: "1 / 3" }}><label style={lbl}>Customer name</label><input style={field} value={editM.name} onChange={(e) => setEditM({ ...editM, name: e.target.value })} /></div>
             <div><label style={lbl}>Amount (₹)</label><input style={field} value={editM.sellingPrice} onChange={(e) => setEditM({ ...editM, sellingPrice: e.target.value })} /></div>
             <div><label style={lbl}>Qty</label><input style={field} value={editM.qty} onChange={(e) => setEditM({ ...editM, qty: e.target.value })} /></div>
             <div><label style={lbl}>Colour</label><input style={field} value={editM.colour} onChange={(e) => setEditM({ ...editM, colour: e.target.value })} /></div>

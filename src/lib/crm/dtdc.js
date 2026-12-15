@@ -86,7 +86,7 @@ function cfg() {
       pincode: (process.env.DTDC_ORIGIN_PINCODE || "700056").trim(),
       city: (process.env.DTDC_ORIGIN_CITY || "Kolkata").trim(),
       state: (process.env.DTDC_ORIGIN_STATE || "West Bengal").trim(),
-      email: (process.env.DTDC_ORIGIN_EMAIL || "zeeshanshamim.15@gmail.com").trim(),
+      email: (process.env.DTDC_ORIGIN_EMAIL || "mail@viorajewel.in").trim(),
     },
     // RETURN address — defaults to the pickup/origin when not set separately.
     ret: {
@@ -98,7 +98,7 @@ function cfg() {
       pincode: (process.env.DTDC_RETURN_PINCODE || process.env.DTDC_ORIGIN_PINCODE || "700056").trim(),
       city: (process.env.DTDC_RETURN_CITY || process.env.DTDC_ORIGIN_CITY || "Kolkata").trim(),
       state: (process.env.DTDC_RETURN_STATE || process.env.DTDC_ORIGIN_STATE || "West Bengal").trim(),
-      email: (process.env.DTDC_RETURN_EMAIL || process.env.DTDC_ORIGIN_EMAIL || "zeeshanshamim.15@gmail.com").trim(),
+      email: (process.env.DTDC_RETURN_EMAIL || process.env.DTDC_ORIGIN_EMAIL || "mail@viorajewel.in").trim(),
     },
 
     dims: { ...PACKAGE_BOX },
