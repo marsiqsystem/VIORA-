@@ -189,7 +189,12 @@ function buildBookingPayload(o) {
   // Order reference = "VJ-#<Wix number>" so the DTDC dashboard id matches the
   // Wix/site/email order and the push webhook (strRefNo) correlates back via
   // wix.findOrderByNumber. Falls back to the GUID.
-  const orderRef = o.orderId ? `VJ-#${o.orderId}` : o.orderGuid;
+  // A re-book appends a numeric suffix ("VJ-#11301-2") so DTDC doesn't reject it for
+  // reusing a cancelled consignment's reference. wix.findOrderByNumber strips a
+  // trailing "-<n>" back to the bare order number, so the push webhook still correlates.
+  const orderRef = o.orderId
+    ? `VJ-#${o.orderId}${o.refSuffix ? `-${String(o.refSuffix).replace(/\D/g, "")}` : ""}`
+    : o.orderGuid;
 
   const description =
     (productItems[0]?.name || o.product || "Imitation jewellery").toString().slice(0, 250);

@@ -171,6 +171,17 @@ export async function POST(req: NextRequest) {
   const chosenLogistics = String(body?.logistics || "").trim();
   const chosenServiceType = String(body?.serviceType || "").trim();
 
+  // DTDC rejects a re-book that reuses a consignment's customer_reference_number
+  // ("CONSIGNMENT_ALREADY_COMPLETE"). So each DTDC booking carries a per-order
+  // sequence: the first is clean ("VJ-#<id>"); every re-book appends "-<n>" (which
+  // wix.findOrderByNumber strips back to the order number, so the webhook still
+  // correlates). An explicit body.refSuffix overrides it. Harmless for other couriers.
+  const dtdcSeq = (Number((order as any).dtdcBookSeq) || 0) + 1;
+  const refSuffix =
+    body?.refSuffix != null && String(body.refSuffix).trim() !== ""
+      ? String(body.refSuffix).replace(/\D/g, "")
+      : dtdcSeq > 1 ? String(dtdcSeq) : "";
+
   // Build the shipment input from the stored order (same shape for all couriers).
   const input = {
     orderId: order.orderId,
@@ -187,6 +198,7 @@ export async function POST(req: NextRequest) {
     items,
     ...(chosenLogistics ? { logistics: chosenLogistics } : {}),
     ...(chosenServiceType ? { serviceType: chosenServiceType } : {}),
+    ...(refSuffix ? { refSuffix } : {}),
   };
 
   const carrier =
@@ -216,6 +228,9 @@ export async function POST(req: NextRequest) {
       // DTDC financial breakdown (delivery/COD/GST + remittance owed, RTO filled
       // later) — recorded so it can be pulled into the master sales-report Excel.
       ...(res.finance ? { dtdcFinance: res.finance } : {}),
+      // Remember how many times this order was booked on DTDC so the next re-book
+      // takes a fresh reference suffix (never collides with a cancelled consignment).
+      ...(courier === "dtdc" ? { dtdcBookSeq: Math.max(dtdcSeq, Number(refSuffix) || 0) } : {}),
     });
   } else {
     const res: any = await carrier.createOrderOnly(input);
