@@ -12,6 +12,48 @@ import { recommend as recoFor, national as engineNational, fakeNonServiceable as
 
 const KEY_STORE = "viora_inbox_key";
 
+// Ship an order via /api/dashboard/assign-courier WITH the pre-ship address guard.
+// If the server refuses because the address has a hard problem the courier can't
+// recover from (ADDRESS_NEEDS_FIX — wrong / invalid / missing pincode, or a street
+// too thin to deliver), we show the warning and let the operator either stop and fix
+// it, or deliberately override ("Ship anyway", which resends with force:true). This
+// matters most for DTDC: it books direct and the parcel can't be edited afterwards.
+// Returns the FINAL { res, data } so each caller keeps its own busy/error handling.
+async function postAssignGuarded(
+  apiKey: string,
+  body: Record<string, unknown>
+): Promise<{ res: Response; data: any }> {
+  const call = (b: Record<string, unknown>) =>
+    fetch(`/api/dashboard/assign-courier?key=${encodeURIComponent(apiKey)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-inbox-key": apiKey },
+      body: JSON.stringify(b),
+    });
+  let res = await call(body);
+  let data: any = await res.json().catch(() => ({}));
+  if (res.status === 409 && data?.code === "ADDRESS_NEEDS_FIX") {
+    const proceed = window.confirm(
+      `⚠️ ${data.warning || "Address needs a fix before shipping."}\n\n` +
+        `Press OK to SHIP ANYWAY (override), or Cancel to stop and fix the address first.`
+    );
+    if (!proceed) {
+      return {
+        res,
+        data: {
+          ...data,
+          ok: false,
+          error:
+            "Ship stopped — fix the address first." +
+            (data.suggestedPincode ? ` Suggested pincode: ${data.suggestedPincode}.` : ""),
+        },
+      };
+    }
+    res = await call({ ...body, force: true });
+    data = await res.json().catch(() => ({}));
+  }
+  return { res, data };
+}
+
 const C = {
   plum: "#9B1B30", plumDark: "#5A0A18", gold: "#C9A66B", goldDark: "#A9844C",
   bg: "#F5F1EA", card: "#FFFDF8", cream2: "#EFE4CE", border: "#D8C8B3",
@@ -611,18 +653,13 @@ function AssignCell({ order, apiKey, onChanged }: { order: Order; apiKey: string
     if (!window.confirm(`Last check: #${order.orderId} will be charged to your iThink wallet${which} the moment you press OK.`)) return;
     setBusy("book-ithink"); setErr("");
     try {
-      const res = await fetch(`/api/dashboard/assign-courier?key=${encodeURIComponent(apiKey)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-inbox-key": apiKey },
-        body: JSON.stringify({
-          orderId: order.orderId,
-          courier: "ithink",
-          ship: true,
-          ...(logistics ? { logistics } : {}),
-          ...(serviceType ? { serviceType } : {}),
-        }),
+      const { res, data } = await postAssignGuarded(apiKey, {
+        orderId: order.orderId,
+        courier: "ithink",
+        ship: true,
+        ...(logistics ? { logistics } : {}),
+        ...(serviceType ? { serviceType } : {}),
       });
-      const data = await res.json();
       if (!res.ok || !data.ok) { setErr(typeof data.error === "string" ? data.error : `Error ${res.status}`); return; }
       onChanged();
     } catch (e: any) { setErr(e?.message || "Failed"); }
@@ -644,12 +681,7 @@ function AssignCell({ order, apiKey, onChanged }: { order: Order; apiKey: string
     if (!window.confirm(warn1)) return;
     setBusy(`book-dtdc-${svc}`); setErr("");
     try {
-      const res = await fetch(`/api/dashboard/assign-courier?key=${encodeURIComponent(apiKey)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-inbox-key": apiKey },
-        body: JSON.stringify({ orderId: order.orderId, courier: "dtdc", ship: true, serviceType: svc }),
-      });
-      const data = await res.json();
+      const { res, data } = await postAssignGuarded(apiKey, { orderId: order.orderId, courier: "dtdc", ship: true, serviceType: svc });
       if (!res.ok || !data.ok) { setErr(typeof data.error === "string" ? data.error : `Error ${res.status}`); return; }
       onChanged();
     } catch (e: any) { setErr(e?.message || "Failed"); }
@@ -1157,11 +1189,7 @@ function ShipQueueTab({ orders, loading, apiKey, onChanged }: { orders: Order[];
     if (!window.confirm(`🚚 BOOK #${o.orderId} on DTDC · ${label} now?\n\nBooks the consignment and generates the AWB immediately (direct on your DTDC franchise — no wallet, billed on your monthly DTDC invoice). Cancel in DTDC/here to undo.${dupWarn}`)) return;
     setBusy((b) => ({ ...b, [o.orderId]: "booking" }));
     try {
-      const res = await fetch(`/api/dashboard/assign-courier?key=${encodeURIComponent(apiKey)}`, {
-        method: "POST", headers: { "Content-Type": "application/json", "x-inbox-key": apiKey },
-        body: JSON.stringify({ orderId: o.orderId, courier: "dtdc", ship: true, serviceType: svc }),
-      });
-      const j = await res.json();
+      const { res, data: j } = await postAssignGuarded(apiKey, { orderId: o.orderId, courier: "dtdc", ship: true, serviceType: svc });
       if (!res.ok || !j.ok) { setBusy((b) => ({ ...b, [o.orderId]: `failed: ${typeof j.error === "string" ? j.error : "err"}` })); return; }
       setBusy((b) => ({ ...b, [o.orderId]: "shipped ✓" }));
       onChanged();
@@ -1195,11 +1223,7 @@ function ShipQueueTab({ orders, loading, apiKey, onChanged }: { orders: Order[];
     setBusy((b) => ({ ...b, [o.orderId]: "booking" }));
     setShipM((m) => (m ? { ...m, loading: true } : m));
     try {
-      const res = await fetch(`/api/dashboard/assign-courier?key=${encodeURIComponent(apiKey)}`, {
-        method: "POST", headers: { "Content-Type": "application/json", "x-inbox-key": apiKey },
-        body: JSON.stringify({ orderId: o.orderId, courier: "velocity", ship: true }),
-      });
-      const j = await res.json();
+      const { data: j } = await postAssignGuarded(apiKey, { orderId: o.orderId, courier: "velocity", ship: true });
       if (!j.ok) { setShipM((m) => (m ? { ...m, loading: false, err: j.error || "ship failed" } : m)); setBusy((b) => ({ ...b, [o.orderId]: "failed" })); return; }
       // persist the delivery cost (cost + 18% GST) for the sales report
       await fetch(`/api/dashboard/update-order?key=${encodeURIComponent(apiKey)}`, {

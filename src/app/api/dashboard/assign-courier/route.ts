@@ -53,21 +53,74 @@ export async function POST(req: NextRequest) {
   // franchise, booked direct via the softdata API — no aggregator / wallet).
   const KNOWN = new Set(["velocity", "shiprocket", "ithink", "dtdc"]);
 
-  // GUARANTEE the AI-enhanced address goes to the courier. Address formatting
-  // normally happens async (on Wix ingest + the hourly cron), so an order shipped
-  // before that ran — or whose format failed — could still carry the raw address.
-  // Run the AI pipeline synchronously right before creating on the courier and use
-  // its result: formatAddress is cached per order+fingerprint, so this is cheap
-  // when it already ran. It only rewrites the address when the AI is confident
-  // (route=ship + improved); a "call"-route address is left as-is (operator chose
-  // to ship it). Best-effort — a formatter hiccup must never block the ship.
+  // Operator override for the pre-ship address guard below (the UI's "Ship anyway").
+  const force = body?.force === true;
+
+  // GUARANTEE the AI-enhanced address goes to the courier. Address formatting normally
+  // happens async (Wix ingest + hourly cron), so an order shipped before that ran — or
+  // whose AI call failed — could still carry the raw address. Right before creating on
+  // the courier we run the AI pipeline synchronously (formatAddress is cached per
+  // order+fingerprint, so it's cheap when it already ran) and KEEP its verdict. It
+  // rewrites the address only when the AI is confident (route=ship + improved).
+  //
+  // RETRY: if the AI call itself failed to yield a verdict (threw, or verdict UNKNOWN —
+  // pin unresolved + model silent), try ONCE more before giving up, so a cold/transient
+  // model hiccup doesn't push a raw address to the courier.
+  let addressReview: any = null;
   if (KNOWN.has(courier)) {
-    try {
-      await processOrder(order, { apply: true });
-      const refreshed = await ordersStore.getOrder(orderId);
-      if (refreshed) order = refreshed;
-    } catch (e) {
-      console.warn(`[assign-courier] address enhance skipped for ${orderId}:`, (e as any)?.message || e);
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const r = await processOrder(order, { apply: true });
+        addressReview = r?.review || null;
+        const refreshed = await ordersStore.getOrder(orderId);
+        if (refreshed) order = refreshed;
+      } catch (e) {
+        console.warn(`[assign-courier] address enhance attempt ${attempt} failed for ${orderId}:`, (e as any)?.message || e);
+        addressReview = null;
+      }
+      const aiFailed = !addressReview || addressReview.verdict === "UNKNOWN";
+      if (!aiFailed) break;
+      if (attempt === 1) await new Promise((res) => setTimeout(res, 500)); // brief backoff, then one retry
+    }
+  }
+
+  // HARD-STOP before an AWB is generated on a confirmed-bad address. A courier that
+  // books instantly — DTDC franchise (direct), iThink, or a full Velocity ship — CANNOT
+  // edit the consignment once it's booked. So if the AI found a real problem the courier
+  // would choke on (wrong / invalid / missing pincode, or a street too thin to deliver),
+  // we REFUSE the ship and tell the operator to fix the address first. They can still
+  // override deliberately — the UI's "Ship anyway" resends with force:true. Only on
+  // ship===true (an actual AWB); create-only (lands in New Orders, still editable) is
+  // never blocked.
+  if (body?.ship === true && !force && addressReview) {
+    const HARD = new Set(["pin-mismatch", "invalid-pin", "no-pin", "address-incomplete"]);
+    const blockers: string[] = (addressReview.problems || []).filter((p: string) => HARD.has(p));
+    if (blockers.length) {
+      const nice: Record<string, string> = {
+        "pin-mismatch": "the pincode doesn't match the address area",
+        "invalid-pin": "the pincode is invalid",
+        "no-pin": "the pincode is missing",
+        "address-incomplete": "the street / house part looks incomplete",
+      };
+      const reasons = blockers.map((b) => nice[b] || b).join("; ");
+      const pinMsg = addressReview.suggestedPincode ? ` Suggested pincode: ${addressReview.suggestedPincode}.` : "";
+      return NextResponse.json(
+        {
+          ok: false,
+          code: "ADDRESS_NEEDS_FIX",
+          warning:
+            `Address needs a fix before shipping #${orderId} — ${reasons}.${pinMsg}\n\n` +
+            `${courier.toUpperCase()} can't edit the parcel once it's booked, so please correct the address first. ` +
+            `Only "Ship anyway" if you're sure it's deliverable as-is.`,
+          problems: blockers,
+          pinIssue: addressReview.pinIssue || "",
+          suggestedPincode: addressReview.suggestedPincode || "",
+          verdict: addressReview.verdict,
+          reason: addressReview.reason || "",
+          courier,
+        },
+        { status: 409 }
+      );
     }
   }
 
