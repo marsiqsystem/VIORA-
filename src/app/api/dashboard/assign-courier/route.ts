@@ -92,31 +92,44 @@ export async function POST(req: NextRequest) {
   // override deliberately — the UI's "Ship anyway" resends with force:true. Only on
   // ship===true (an actual AWB); create-only (lands in New Orders, still editable) is
   // never blocked.
-  if (body?.ship === true && !force && addressReview) {
+  if (body?.ship === true && !force) {
+    // Address problems the AI flagged. These 4 block EVERY courier. DTDC is both
+    // non-editable AND non-refundable once the AWB exists, so for DTDC we ALSO block
+    // a soft "ai-confirm" (the AI isn't fully sure) — a doubtful address must be
+    // human-verified before we spend a charge we can't claw back.
     const HARD = new Set(["pin-mismatch", "invalid-pin", "no-pin", "address-incomplete"]);
-    const blockers: string[] = (addressReview.problems || []).filter((p: string) => HARD.has(p));
+    if (courier === "dtdc") HARD.add("ai-confirm");
+    const blockers: string[] = addressReview ? (addressReview.problems || []).filter((p: string) => HARD.has(p)) : [];
+
+    // Phone: a courier can't deliver (and DTDC won't even accept) a junk / short
+    // number, and nothing is editable after booking. Block when NEITHER the primary
+    // nor the alternate is a valid 10-digit Indian mobile.
+    if (!isValidMobile(order.phone) && !isValidMobile((order as any).altPhone)) blockers.push("bad-phone");
+
     if (blockers.length) {
       const nice: Record<string, string> = {
         "pin-mismatch": "the pincode doesn't match the address area",
         "invalid-pin": "the pincode is invalid",
         "no-pin": "the pincode is missing",
         "address-incomplete": "the street / house part looks incomplete",
+        "ai-confirm": "the AI isn't fully sure about this address — confirm with the customer first",
+        "bad-phone": "the phone number isn't a valid 10-digit mobile",
       };
       const reasons = blockers.map((b) => nice[b] || b).join("; ");
-      const pinMsg = addressReview.suggestedPincode ? ` Suggested pincode: ${addressReview.suggestedPincode}.` : "";
+      const pinMsg = addressReview?.suggestedPincode ? ` Suggested pincode: ${addressReview.suggestedPincode}.` : "";
       return NextResponse.json(
         {
           ok: false,
           code: "ADDRESS_NEEDS_FIX",
           warning:
-            `Address needs a fix before shipping #${orderId} — ${reasons}.${pinMsg}\n\n` +
-            `${courier.toUpperCase()} can't edit the parcel once it's booked, so please correct the address first. ` +
+            `#${orderId} needs a fix before shipping — ${reasons}.${pinMsg}\n\n` +
+            `${courier.toUpperCase()} can't edit the parcel once it's booked${courier === "dtdc" ? " and the charge isn't refundable" : ""}, so please fix it first. ` +
             `Only "Ship anyway" if you're sure it's deliverable as-is.`,
           problems: blockers,
-          pinIssue: addressReview.pinIssue || "",
-          suggestedPincode: addressReview.suggestedPincode || "",
-          verdict: addressReview.verdict,
-          reason: addressReview.reason || "",
+          pinIssue: addressReview?.pinIssue || "",
+          suggestedPincode: addressReview?.suggestedPincode || "",
+          verdict: addressReview?.verdict || "",
+          reason: addressReview?.reason || "",
           courier,
         },
         { status: 409 }
@@ -249,6 +262,15 @@ export async function POST(req: NextRequest) {
 
   const updated = await ordersStore.getOrder(orderId);
   return NextResponse.json({ ok: true, order: updated, rail: courier, routingReason });
+}
+
+// A valid Indian mobile: 10 digits starting 6-9, after stripping +91 / leading 0 /
+// spaces / punctuation. Used to block a ship on an undeliverable number (can't be
+// fixed once an AWB is booked).
+function isValidMobile(raw: any): boolean {
+  let d = String(raw || "").replace(/\D/g, "");
+  if (d.length > 10) d = d.slice(-10);
+  return /^[6-9]\d{9}$/.test(d);
 }
 
 // Best-effort: dig a freight/shipping charge out of a Velocity API response.

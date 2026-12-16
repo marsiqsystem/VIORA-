@@ -1295,15 +1295,27 @@ function ShipQueueTab({ orders, loading, apiKey, onChanged }: { orders: Order[];
           <tbody>
             {loading && <tr><td colSpan={10} style={{ padding: 16, color: C.sub }}>Loading…</td></tr>}
             {!loading && shown.length === 0 && <tr><td colSpan={10} style={{ padding: 16, color: C.sub }}>No pending orders in this bucket. 🎉</td></tr>}
-            {shown.map(({ o, r }) => (
-              <tr key={o.orderId} style={{ borderBottom: `1px solid ${C.border}` }}>
+            {shown.map(({ o, r }) => {
+              // Instant pre-ship problem scan (client-side) so the operator SEES what's
+              // wrong BEFORE booking — DTDC can't be edited or refunded once the AWB
+              // exists. Phone: must be a 10-digit Indian mobile (6-9 start) on primary
+              // OR alternate. Address flags (NO-PIN / THIN) come from the carrier engine.
+              const digits = (v: unknown) => { let d = String(v || "").replace(/\D/g, ""); return d.length > 10 ? d.slice(-10) : d; };
+              const goodMobile = (v: unknown) => /^[6-9]\d{9}$/.test(digits(v));
+              const phoneBad = !goodMobile(o.phone) && !goodMobile((o as any).altPhone);
+              const issues: string[] = [
+                ...r.flags.map((f) => (f === "NO-PIN" ? "No pincode" : f === "THIN" ? "Address too short" : f)),
+                ...(phoneBad ? ["Phone invalid"] : []),
+              ];
+              return (
+              <tr key={o.orderId} style={{ borderBottom: `1px solid ${C.border}`, background: issues.length ? "#FFF6F5" : undefined }}>
                 <td style={{ padding: "8px 10px", whiteSpace: "nowrap" }}>
-                  <div style={{ fontWeight: 600 }}>#{o.orderId}</div>
+                  <div style={{ fontWeight: 600 }}>{issues.length ? "⚠ " : ""}#{o.orderId}</div>
                   <div style={{ color: C.sub, fontSize: 10, fontWeight: 400 }}>{fmtDateTime(o.createdAt)}</div>
                 </td>
                 <td style={{ padding: "8px 10px", whiteSpace: "nowrap" }}>
                   {o.name}
-                  <div style={{ color: C.sub, fontSize: 11 }}>{o.phone}</div>
+                  <div style={{ color: phoneBad ? C.bad : C.sub, fontSize: 11, fontWeight: phoneBad ? 700 : 400 }}>{o.phone || "— no phone —"}{phoneBad ? " ⚠" : ""}</div>
                   {o.callOutcome === "confirmed" ? (
                     <div style={{ marginTop: 3, display: "inline-block", background: "#DCF3E5", color: "#176b3a", padding: "1px 7px", borderRadius: 6, fontSize: 10.5, fontWeight: 700 }}>✅ Confirmed by customer</div>
                   ) : o.tapConflict ? (
@@ -1324,7 +1336,17 @@ function ShipQueueTab({ orders, loading, apiKey, onChanged }: { orders: Order[];
                     {b.fake ? <span style={{ color: C.bad }} title={`bounced ${b.fake} fake-RTO in ${r.state} (no/low attempt)`}> ⚠{b.fake}</span> : null}
                   </span>
                 )) : <span style={{ color: C.sub }}>no data</span>}</td>
-                <td style={{ padding: "8px 10px" }}>{r.flags.map((f) => <span key={f} style={{ background: "#FBE3E1", color: C.bad, padding: "1px 7px", borderRadius: 6, fontSize: 11, marginRight: 4 }}>{f}</span>)}</td>
+                <td style={{ padding: "8px 10px" }}>
+                  {issues.length ? (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 3, alignItems: "flex-start" }}>
+                      <span title={`Fix before shipping: ${issues.join(" · ")} — can't be changed after the AWB is booked.`}
+                        style={{ background: "#C0392B", color: "#fff", padding: "3px 9px", borderRadius: 999, fontSize: 11, fontWeight: 800, whiteSpace: "nowrap" }}>⚠ CHECK FIRST</span>
+                      {issues.map((f) => <span key={f} style={{ background: "#FBE3E1", color: C.bad, padding: "1px 7px", borderRadius: 6, fontSize: 10.5 }}>{f}</span>)}
+                    </div>
+                  ) : (
+                    <span title="No obvious address / phone problem" style={{ color: "#2e7d32", fontWeight: 700, fontSize: 12.5 }}>✓ ok</span>
+                  )}
+                </td>
                 <td style={{ padding: "8px 10px", whiteSpace: "nowrap" }}>{r.payment}</td>
                 <td style={{ padding: "8px 10px", maxWidth: 260, fontSize: 12, color: C.sub }} title={r.cleanAddr}>{r.cleanAddr.length > 70 ? r.cleanAddr.slice(0, 70) + "…" : r.cleanAddr}</td>
                 <td style={{ padding: "8px 10px", whiteSpace: "nowrap" }}>
@@ -1351,11 +1373,12 @@ function ShipQueueTab({ orders, loading, apiKey, onChanged }: { orders: Order[];
                   {busy[o.orderId] && !/sent|shipped|created|saved/.test(busy[o.orderId]) && <div style={{ color: busy[o.orderId].startsWith("failed") ? C.bad : C.sub, fontSize: 10, marginTop: 2 }}>{busy[o.orderId]}</div>}
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </TableWrap>
-      <p style={{ color: C.sub, fontSize: 12, marginTop: 10 }}>📩 Confirm sends the YES-reply WhatsApp · 🚀 Ship books + AWB on Velocity (shows cost + 18% GST, charges wallet) · 📦 Create lands in Velocity New Orders (no charge) · 🚚 DTDC-G / ✈️ DTDC-A book direct on your DTDC franchise (Ground=surface/cheapest, Air=priority — AWB now, no wallet, billed on monthly invoice) · ✏️ Edit updates address / product / amount · ✕ Cancel marks the order cancelled and WhatsApps the customer (with their product photo).</p>
+      <p style={{ color: C.sub, fontSize: 12, marginTop: 10 }}>📩 Confirm sends the YES-reply WhatsApp · 🚀 Ship books + AWB on Velocity (shows cost + 18% GST, charges wallet) · 📦 Create lands in Velocity New Orders (no charge) · 🚚 DTDC-G / ✈️ DTDC-A book direct on your DTDC franchise (Ground=surface/cheapest, Air=priority — AWB now, no wallet, billed on monthly invoice) · ✏️ Edit updates address / product / amount · ✕ Cancel marks the order cancelled and WhatsApps the customer (with their product photo). · <b style={{ color: C.bad }}>⚠ CHECK FIRST</b> = address or phone looks wrong — fix it (✏️ Edit) before booking, because DTDC can&apos;t be edited or refunded after the AWB.</p>
 
       {/* SHIP CONFIRM MODAL — delivery cost + 18% GST, charges wallet on confirm */}
       {shipM && (
