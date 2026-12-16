@@ -190,10 +190,14 @@ async function crossCheckPin({ pin, pinInfo, address }) {
     out.suggestedDistrict = d;
   }
 
-  // Flag the order ONLY on real evidence: an invalid PIN, a state/district clash,
-  // or a verified alternative PIN. A valid PIN whose area simply isn't spelled in
-  // the text (no clash, no better PIN found) is left alone — don't over-flag.
-  out.likelyWrong = !pinOk || stateMismatch || out.districtMismatch || !!out.suggestedPincode;
+  // Flag the order ONLY on real evidence: an invalid PIN, a STATE clash, or a
+  // verified alternative PIN found for the customer's own locality. A district-name
+  // mismatch alone is NOT evidence — in India a city/town routinely differs from its
+  // India Post district (e.g. "Shillong" sits in district "East Khasi Hills",
+  // "Vasai" in "Palghar"), so a valid PIN whose area just isn't spelled out must not
+  // be flagged. A genuinely wrong PIN that belongs elsewhere still trips this via
+  // suggestedPincode (the cross-check recovers the real PIN from the locality words).
+  out.likelyWrong = !pinOk || stateMismatch || !!out.suggestedPincode;
   return out;
 }
 

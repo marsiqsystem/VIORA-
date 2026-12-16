@@ -548,13 +548,13 @@ function AssignCell({ order, apiKey, onChanged }: { order: Order; apiKey: string
   // courier-ready one and judge SHIP vs CONFIRM. Read-only: it never writes or
   // ships. Runs free (deterministic + India-Post PIN) and upgrades to Gemini
   // automatically once the Vertex/AI key is set. `force` re-runs past the cache.
-  const aiFormat = async (force?: boolean) => {
-    setBusy("fmt"); setErr("");
+  const aiFormat = async (force?: boolean, ground?: boolean) => {
+    setBusy(ground ? "ground" : "fmt"); setErr("");
     try {
       const res = await fetch(`/api/dashboard/format-address?key=${encodeURIComponent(apiKey)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-inbox-key": apiKey },
-        body: JSON.stringify({ orderId: order.orderId, ...(force ? { force: true } : {}) }),
+        body: JSON.stringify({ orderId: order.orderId, ...(force || ground ? { force: true } : {}), ...(ground ? { ground: true } : {}) }),
       });
       const data = await res.json();
       if (!res.ok || !data.ok) { setErr(typeof data.error === "string" ? data.error : `Error ${res.status}`); return; }
@@ -761,6 +761,10 @@ function AssignCell({ order, apiKey, onChanged }: { order: Order; apiKey: string
               title="Clean this address into a courier-ready one and check if it's deliverable (SHIP) or needs a call (CONFIRM). Read-only — nothing is saved or shipped.">
               {busy === "fmt" ? "Formatting…" : "✨ AI format"}
             </button>
+            <button disabled={!!busy} onClick={() => aiFormat(true, true)} style={assignBtn("#0a66c2")}
+              title="Deep web verification (Google Search) — like asking ChatGPT: checks the PIN against the real locality + landmark on the web and enhances the address. Read-only. Needs grounding enabled in Vercel.">
+              {busy === "ground" ? "Verifying…" : "🔍 Deep verify (web)"}
+            </button>
             <button disabled={busy === "addr"} onClick={() => setAddrOpen(false)} style={{ ...assignBtn("#999"), background: "#fff", color: C.sub, border: `1px solid ${C.border}` }}>
               Cancel
             </button>
@@ -927,6 +931,33 @@ function AddressFormatResult({ fmt, onUse, onRerun, busy }: { fmt: any; onUse: (
       <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontFamily: "inherit", fontSize: 12, color: C.text, lineHeight: 1.45 }}>{text || "(no address)"}</pre>
       {r.reason && <div style={{ fontSize: 10.5, color: C.sub, marginTop: 5, fontStyle: "italic" }}>{r.reason}</div>}
       {r.limitation && <div style={{ fontSize: 10.5, color: C.warn, marginTop: 4 }}>{r.limitation}</div>}
+      {r.suggestedPincode && r.suggestedPincode !== r.pin && (
+        <div style={{ fontSize: 11, color: C.bad, marginTop: 5, fontWeight: 700 }}>
+          Suggested PIN: {r.suggestedPincode}{r.suggestedDistrict ? ` (${r.suggestedDistrict})` : ""} — verify with the customer before shipping.
+        </div>
+      )}
+      {/* Google-Search grounded verification evidence (the ChatGPT-style web check). */}
+      {r.grounding && (
+        <div style={{ marginTop: 6, border: "1px solid #bcd7ef", borderRadius: 7, padding: "6px 8px", background: "#eef5fb", fontSize: 11, lineHeight: 1.55 }}>
+          <div style={{ fontWeight: 800, color: "#0a66c2" }}>🔍 Web-verified · confidence {r.grounding.confidence || "?"}</div>
+          {r.grounding.correctedPin
+            ? <div>PIN on web: <b>{r.grounding.correctedPin}</b>{r.grounding.district ? ` · ${r.grounding.district}` : ""} {r.grounding.correctedPin === r.pin ? "(matches — your PIN is correct ✓)" : "(differs — check this)"}</div>
+            : <div style={{ color: C.ok }}>PIN looks correct — no change needed ✓</div>}
+          {r.grounding.locality && <div>Locality: {r.grounding.locality}</div>}
+          {r.grounding.landmark && <div>Landmark: {r.grounding.landmark}</div>}
+          {r.grounding.note && <div style={{ fontStyle: "italic", color: C.sub }}>{r.grounding.note}</div>}
+        </div>
+      )}
+      {/* Deep-verify was requested but grounding didn't run (disabled / capped / error). */}
+      {!r.grounding && r.groundingDebug && (
+        <div style={{ marginTop: 6, fontSize: 10.5, color: C.warn }}>
+          {r.groundingDebug.capped
+            ? "Web verify skipped — monthly grounding cap reached."
+            : r.groundingDebug.error || !r.groundingDebug.ok
+              ? "Web verify is OFF — set GROUNDING_ENABLED=1 in Vercel to turn it on (free)."
+              : "Web verify found nothing to change."}
+        </div>
+      )}
       {fmt?.restoredLine2 && <div style={{ fontSize: 10, color: C.sub, marginTop: 4 }}>Restored missing street line from Wix: “{fmt.restoredLine2}”.</div>}
       <div style={{ display: "flex", gap: 6, marginTop: 7, flexWrap: "wrap" }}>
         <button disabled={!!busy || !text} onClick={() => onUse(text)} style={assignBtn("#0a7d5a")}>Use this ↑</button>
