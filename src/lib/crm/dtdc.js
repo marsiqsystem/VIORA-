@@ -303,6 +303,23 @@ function readBookResult(data) {
   };
 }
 
+// DTDC's softdata rejects an undeliverable destination with a terse code (most
+// often "WRONG_INPUT"). Our payload is already phone/address-validated BEFORE this
+// call (assign-courier's pre-ship guard), so at this point such a code almost
+// always means the pincode simply isn't on this franchise's delivery network.
+// Translate those into a clear operator message so the dashboard shows
+// "Not serviceable on DTDC" instead of a raw API code. A genuinely different
+// validation reason (e.g. an invalid-phone code) is passed through unchanged.
+function friendlyBookError(remark, pincode) {
+  const r = String(remark || "").trim();
+  const pin = String(pincode || "").replace(/\D/g, "");
+  const nonServ = /wrong[\s_-]*input|non[\s_-]*servic|not[\s_-]*servic|unservic|no[\s_-]*servic|serviceab|destination.*not|pin(code)?.*not.*serv|\bNSZ\b|out of.*network/i;
+  if (!r || nonServ.test(r)) {
+    return `Not serviceable on DTDC${pin ? ` for ${pin}` : ""} — ship via Velocity`;
+  }
+  return r;
+}
+
 /**
  * Book the consignment AND generate its AWB (DTDC softdata). Never throws.
  * Returns { ok, dryRun, awb, courierName, trackingUrl, courierOrderId, raw }.
@@ -343,7 +360,7 @@ async function createShipment(o) {
           return {
             ok: false,
             dryRun: false,
-            error: result.remark || "dtdc booked no AWB (unserviceable pincode / validation error?)",
+            error: friendlyBookError(result.remark, o?.address?.postalCode),
             raw: data,
           };
         }
