@@ -25,7 +25,7 @@ import { groundAddress, groundingEnabled } from "./grounding";
 // Flash-Lite: $0.10 / $0.40 per 1M in/out tokens. ~750 tokens per address ⇒
 // ~₹0.01 each. Overridable, but keep it to a cheap model.
 const MODEL = process.env.GEMINI_ADDRESS_MODEL || "gemini-3.5-flash-lite";
-const CACHE_PREFIX = "addrfmt:v9:"; // v9: free-OSM geo enrichment (locality + nearest landmark from map data); deterministic path now applies when enriched
+const CACHE_PREFIX = "addrfmt:v10:"; // v10: locked courier sequence (house→street→2-3 landmarks→block/district→state–PIN→India→Mobile), 2-3 verified landmarks
 
 const CACHE_TTL_S = 90 * 24 * 60 * 60; // 90 days
 
@@ -232,8 +232,23 @@ function geoExtraLines(address, geo) {
     if (!already) extra.push(geo.localityLine);
   }
   const hasLandmark = /\b(near|opposite|behind|beside|nr\.?)\b/i.test(streetBits.join(" "));
-  if (geo.bestLandmark && !hasLandmark && !streetText.includes(_norm(geo.bestLandmark))) {
-    extra.push(`Near ${geo.bestLandmark}`);
+  if (!hasLandmark) {
+    // Up to TWO nearest verified landmarks (from OSM) — real places only, never
+    // invented. Mirrors the AI prompt's "2-3 landmarks" so the free fallback and
+    // the AI output share the same shape.
+    const names = Array.isArray(geo.landmarks) && geo.landmarks.length
+      ? geo.landmarks.map((l) => l && l.name)
+      : (geo.bestLandmark ? [geo.bestLandmark] : []);
+    const picked = [];
+    for (const nm of names) {
+      const n = clean(nm);
+      if (!n || _norm(n).length < 3) continue;
+      if (streetText.includes(_norm(n))) continue;
+      if (picked.some((p) => _norm(p) === _norm(n))) continue;
+      picked.push(n);
+      if (picked.length >= 2) break;
+    }
+    for (const n of picked) extra.push(`Near ${n}`);
   }
   return extra;
 }
@@ -337,13 +352,13 @@ function buildPrompt({ name, phone, address, pinInfo, pinCheck, geo }) {
 const SYSTEM_PROMPT =
   "You are an expert Indian courier shipping-address specialist. You get a customer's raw address plus VERIFIED India Post facts for its PIN (you have NO web search — use only the given facts and the input; never claim to have searched online). Turn it into a clean, properly ARRANGED, courier-ready address that minimises failed delivery/RTO. " +
   "Enhance it the way a careful human would when cleaning an address for a courier: fix and arrange everything, and ADD the real administrative structure (village/block/district/state) you can derive from the VERIFIED India Post facts — so a sparse one-line address becomes a clear, well-structured multi-line one. " +
-  "ALWAYS REARRANGE into this multi-line delivery sequence, each component on ITS OWN line (drop lines that don't apply — never pad): " +
-  "recipient name; house/flat/building no. + building name; floor/building-block/street; locality/colony; 'Near|Opposite|Behind <landmark>'; village/town; 'Block <block>, District <district>' (add this line using the VERIFIED block + district from the facts when available — these are REAL India Post administrative units, NOT inventions; if the customer wrote their own nearby town/tehsil keep that too); the state and PIN together on their own line written as '<State Name> – <6-digit PIN>' (e.g. 'Bihar – 853202'; use the REAL state name, NEVER the literal word 'State', and an en-dash before the PIN); 'India'; 'Mobile: <10-digit number>' (strip any leading +91 or 91 country code). The PIN appears ONCE only (on the State line), NEVER repeat it. " +
+  "ALWAYS REARRANGE into this EXACT multi-line delivery sequence, each component on ITS OWN line, in THIS ORDER (drop a line only when that detail is truly absent — never pad, never reorder): " +
+  "(1) recipient name; (2) house/flat/building no. + building name (+ plot no. if given); (3) street/road + locality/colony/area; (4) ONE to THREE nearby-landmark lines 'Near|Opposite|Behind <landmark>' — give 2-3 when that many REAL landmarks are available from the input or the verified facts, each the most useful for a rider (chowk, main road, market, school, temple, station, hospital); (5) village/town; (6) 'Block <block>, District <district>' (use the VERIFIED block + district from the facts when available — REAL India Post administrative units, NOT inventions; if the customer wrote their own nearby town/tehsil keep that too); (7) the state and PIN together on their own line as '<State Name> – <6-digit PIN>' (e.g. 'Maharashtra – 423203'; REAL state name, NEVER the literal word 'State', en-dash before the PIN); (8) 'India'; (9) 'Mobile: <10-digit number>' (strip any leading +91 or 91). The PIN appears ONCE only (on the State line), NEVER repeat it. " +
   "RULES: " +
   "(1) FIX spelling, capitalization, punctuation and obvious typos; expand clear abbreviations ('Bas stand'->'Bus Stand', 'ke pass/pas/pass'->'Near', 'oppo'->'Opposite', 'St'->'Street', 'rd'->'Road', 'nr'->'Near'). Do NOT change unfamiliar local names you can't confidently correct. " +
   "(2) LANDMARK PLACEMENT: keep the customer's own relation word EXACTLY — never turn 'Opposite'/'Behind' into 'Near'. If they wrote a bare landmark that is clearly the delivery reference (e.g. 'Bus Stand', 'XYZ Hospital') you MAY prefix 'Near' to arrange it. " +
   "(3) PRESERVE every customer detail — recipient name, house/flat/building no., village, town, district/tehsil, street, landmark, phone — EXACTLY. NEVER invent a house number, building, street, landmark or recipient detail. Do NOT change the PIN on your own guess; the ONLY time you may change it is when a 'PIN CROSS-CHECK' section supplies a verified correct PIN for the customer's own locality (see rule 7b). " +
-  "(4) KEEP any landmark the customer gave (temple/mandir, masjid, church, school, shop, hospital, chowk, bus stand, etc.) — never delete it or swap it for a post-office name. ONLY when the customer gave NO usable landmark AND the street is thin, you MAY add ONE nearby VERIFIED landmark as 'Near <X>' — either a post-office area from the PIN facts OR a named place from the 'Verified MAP facts' (OpenStreetMap) line (a hospital, school, temple, market, station, etc. — prefer the closest). Likewise, when the address names no locality/colony, you MAY add the OSM locality from the MAP facts as the locality line. These MAP places are REAL and verified — using them is NOT inventing. Never invent a landmark that is in neither the input nor the facts. " +
+  "(4) KEEP any landmark the customer gave (temple/mandir, masjid, church, school, shop, hospital, chowk, bus stand, etc.) — never delete it or swap it for a post-office name. To make the parcel easier to route, you MAY ADD up to TWO or THREE nearby VERIFIED landmarks (as 'Near <X>' / 'Opposite <Y>' lines) — each taken ONLY from a post-office area in the PIN facts OR a named place on the 'Verified MAP facts' (OpenStreetMap) line (hospital, school, temple, market, chowk, main road, station, etc. — prefer the closest and most prominent). Combine the customer's own landmark with the verified ones; don't repeat the same place twice. Likewise, when the address names no locality/colony, ADD the OSM locality / main road from the MAP facts as the street/locality line. These MAP places are REAL and verified — using them is NOT inventing. NEVER invent a landmark, street or locality that is in neither the input nor the facts; if no verified landmark is available, simply omit the landmark line (do not make one up). " +
   "(5) Remove ACCIDENTAL repetition (same landmark/locality written twice), but keep two genuinely different components. " +
   "(6) Standardize city/state to the verified PIN facts when they clearly differ; if the customer's 'city' is really a locality, keep it as the locality line and use the PIN's district as the city/district. " +
   "(6b) ADMINISTRATIVE ENRICHMENT (this is what makes the output good, like a hand-cleaned address): you MAY and SHOULD add, taken ONLY from the verified facts, the administrative Block ('Block <X>'), the District, and the country line 'India'. These are real units from India Post, so adding them is NOT inventing. If the facts give no block, simply omit the Block line — never guess one. Do the same spelling/arrangement care on village/town names. " +
