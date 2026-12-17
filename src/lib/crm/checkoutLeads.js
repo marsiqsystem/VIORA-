@@ -103,6 +103,17 @@ async function getLead(id) {
   }
 }
 
+/** The stored lead for a phone (via the phone→id pointer), or null. Never throws. */
+async function getLeadByPhone(phone) {
+  if (!isConfigured() || !phone) return null;
+  try {
+    const id = await command(["GET", phoneKey(phone)]);
+    return id ? await getLead(id) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Forget a phone's lead entirely — it ordered, or opted out. Never throws. */
 async function removeByPhone(phone) {
   if (!isConfigured() || !phone) return;
@@ -173,6 +184,7 @@ export {
   allowRequest,
   saveLead,
   getLead,
+  getLeadByPhone,
   removeByPhone,
   dueLeads,
   markDone,
