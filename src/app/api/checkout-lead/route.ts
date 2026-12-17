@@ -6,7 +6,9 @@
 // shopper leaves without ordering (see src/lib/crm/checkoutLeads.js).
 
 import { NextRequest, NextResponse } from "next/server";
+import { waitUntil } from "@vercel/functions";
 import * as checkoutLeads from "@/lib/crm/checkoutLeads";
+import { sweepIfDue } from "@/lib/crm/reminderSweep";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -75,5 +77,9 @@ export async function POST(req: NextRequest) {
     subtotal: Number.isFinite(subtotal) && subtotal > 0 ? Math.min(subtotal, 500000) : 0,
     items,
   });
+  // Opportunistic reminder sweep on live traffic (gated to once / 10 min via a KV
+  // lock) so due reminders fire even if the Vercel cron isn't running. Runs after
+  // the response via waitUntil — never delays the shopper. Idempotent per phone.
+  waitUntil(sweepIfDue());
   return NextResponse.json({ ok: !!id, id });
 }

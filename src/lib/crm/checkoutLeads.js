@@ -103,6 +103,21 @@ async function getLead(id) {
   }
 }
 
+/**
+ * Acquire a short-lived sweep lock so organic traffic can trigger the reminder
+ * sweep without a stampede: returns true at most once per `ttlS` seconds.
+ * Never throws; returns false on any error (so a failed lock never spams).
+ */
+async function acquireSweepLock(ttlS = 600) {
+  if (!isConfigured()) return false;
+  try {
+    const res = await command(["SET", `${PREFIX}sweeplock`, String(Date.now()), "NX", "EX", String(ttlS)]);
+    return res === "OK";
+  } catch {
+    return false;
+  }
+}
+
 /** The stored lead for a phone (via the phone→id pointer), or null. Never throws. */
 async function getLeadByPhone(phone) {
   if (!isConfigured() || !phone) return null;
@@ -185,6 +200,7 @@ export {
   saveLead,
   getLead,
   getLeadByPhone,
+  acquireSweepLock,
   removeByPhone,
   dueLeads,
   markDone,
