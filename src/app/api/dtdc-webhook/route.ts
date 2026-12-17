@@ -74,7 +74,9 @@ export async function POST(req: NextRequest) {
   // DTDC_WEBHOOK_SECRET (verifyWebhook accepts everything until that env is set).
   const token = req.headers.get("x-api-key") || new URL(req.url).searchParams.get("token");
   if (!dtdc.verifyWebhook(token)) {
-    console.log("[dtdc-webhook] acked (no/invalid token) — not processed.");
+    // Only reached when a WRONG token is explicitly supplied — genuine DTDC pushes
+    // (which carry no token) are accepted so every scan event is processed.
+    console.log("[dtdc-webhook] acked (WRONG token supplied) — not processed.");
     return new NextResponse(null, { status: 200 });
   }
 

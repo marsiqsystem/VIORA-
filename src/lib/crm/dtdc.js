@@ -656,14 +656,25 @@ function parseStatusWebhook(body) {
 }
 
 /**
- * Verify a DTDC push webhook is genuine. If DTDC_WEBHOOK_SECRET is set, require the
- * shared token in the x-api-key header (or ?token= query) to match; otherwise allow
- * (scaffold, so DTDC's save/test probe never fails until the secret is configured).
+ * Verify a DTDC push webhook is genuine.
+ *
+ * DTDC's Shipsy push (Tracking 2.0) is registered as a bare callback URL and sends
+ * NO custom auth header/token — so a strict "token must equal secret" check silently
+ * drops EVERY live scan event (that bug stopped all dispatched/OFD/NDR/delivered/RTO
+ * WhatsApps on 17 Dec 2026). So:
+ *   - no secret configured            -> accept (scaffold / probe-safe)
+ *   - a token IS supplied             -> it must match the secret (reject imposters)
+ *   - no token supplied               -> ACCEPT (genuine DTDC push). Safe because the
+ *     handler only acts on events that resolve to a REAL Wix order/AWB and every
+ *     customer message is idempotent (one per milestone).
+ * To re-tighten later, register the callback WITH the token and flip the no-token
+ * branch back to `return false`:  https://<site>/api/dtdc-webhook?token=<secret>
  */
 function verifyWebhook(secretHeader) {
   const secret = process.env.DTDC_WEBHOOK_SECRET;
-  if (!secret) return true;
-  return secretHeader === secret;
+  if (!secret) return true;              // no secret configured -> accept all
+  if (!secretHeader) return true;        // DTDC push carries no token -> accept genuine push
+  return secretHeader === secret;        // a token was sent -> it must match
 }
 
 export {
