@@ -1,0 +1,247 @@
+// Public, no-login DTDC tracking page — the Viora-branded equivalent of Velocity's
+// branded tracker. Customer taps the WhatsApp link and sees, for their AWB:
+// current stage, expected delivery ("kab aayega"), latest location ("kahan pohcha"),
+// and the full scan history. Pulls LIVE from DTDC's own Track API (dtdc.trackShipment)
+// — never Aftership. Shows ONLY shipment scans (AWB + status), no customer PII, so
+// it is safe to be public. Degrades gracefully if the courier API is unreachable.
+
+import type { Metadata } from "next";
+import * as dtdc from "@/lib/crm/dtdc";
+
+export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = {
+  title: "Track your order • Viora Jewels",
+  robots: { index: false, follow: false },
+};
+
+// ---- palette (from globals.css design system) ----
+const C = {
+  ink: "#1A1410",
+  ruby: "#9B1B30",
+  rubyDeep: "#5A0A18",
+  gold: "#C9A66B",
+  bg: "#F8F8F8",
+  card: "#FFFFFF",
+  border: "#E5E5E5",
+  muted: "#5C5450",
+  light: "#7A716C",
+  green: "#22c55e",
+  amber: "#f59e0b",
+  red: "#ef4444",
+};
+
+const STAGES = ["Booked", "Shipped", "Out for Delivery", "Delivered"] as const;
+
+// DTDC raw status -> {stageIndex, label, tone}. RTO/cancel handled as a special row.
+function interpret(rawStatus: string | null | undefined) {
+  const norm = dtdc.normalizeStatus(rawStatus);
+  switch (norm) {
+    case "DELIVERED":
+      return { stage: 3, label: "Delivered", tone: C.green, done: true };
+    case "OUT_FOR_DELIVERY":
+      return { stage: 2, label: "Out for delivery", tone: C.amber, done: false };
+    case "UNDELIVERED":
+      return { stage: 2, label: "Delivery attempted — will retry", tone: C.amber, done: false };
+    case "RTO":
+      return { stage: 1, label: "Returning to sender", tone: C.red, done: false, rto: true };
+    case "CANCELLED":
+      return { stage: 0, label: "Cancelled", tone: C.red, done: false, rto: true };
+    case "DISPATCHED":
+      return { stage: 1, label: "In transit", tone: C.ruby, done: false };
+    default:
+      return { stage: 0, label: "Booked", tone: C.ruby, done: false };
+  }
+}
+
+// DTDC dates arrive as "YYYYMMDD HHMM" (or "YYYYMMDD"). Prettify; else show as-is.
+function prettyDate(raw: string): string {
+  const s = String(raw || "").trim();
+  const m = s.match(/^(\d{4})(\d{2})(\d{2})(?:\s+(\d{2})(\d{2}))?$/);
+  if (!m) return s;
+  const [, y, mo, d, hh, mm] = m;
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const mon = months[Number(mo) - 1] || mo;
+  let out = `${Number(d)} ${mon} ${y}`;
+  if (hh != null) {
+    let h = Number(hh);
+    const ap = h >= 12 ? "PM" : "AM";
+    h = h % 12 || 12;
+    out += `, ${h}:${mm} ${ap}`;
+  }
+  return out;
+}
+
+export default async function DtdcTrackPage({ params }: { params: { awb: string } }) {
+  const awb = String(params.awb || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 24);
+
+  let result: any = { ok: false };
+  try {
+    result = await dtdc.trackShipment(awb);
+  } catch {
+    result = { ok: false };
+  }
+
+  const activities: { activity: string; location: string; date: string }[] =
+    (result?.ok && Array.isArray(result.activities) ? result.activities : []).filter(
+      (a: any) => a && (a.activity || a.location || a.date)
+    );
+  const latest = activities[0] || null;
+  const info = interpret(result?.status || latest?.activity);
+  const edd = result?.edd ? prettyDate(result.edd) : null;
+
+  return (
+    <main style={{ background: C.bg, minHeight: "100vh", padding: "32px 16px", color: C.ink }}>
+      <div style={{ maxWidth: 560, margin: "0 auto" }}>
+        {/* Brand header */}
+        <div style={{ textAlign: "center", marginBottom: 24 }}>
+          <div style={{ fontSize: 26, fontWeight: 700, letterSpacing: "0.18em", color: C.ink }}>VIORA</div>
+          <div style={{ fontSize: 11, letterSpacing: "0.34em", color: C.gold, marginTop: 2 }}>JEWELS</div>
+        </div>
+
+        {/* Status card */}
+        <section
+          style={{
+            background: C.card,
+            border: `1px solid ${C.border}`,
+            borderRadius: 18,
+            padding: "24px 22px",
+            boxShadow: "0 8px 30px rgba(26,20,16,0.06)",
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+            <div>
+              <div style={{ fontSize: 12, color: C.light, letterSpacing: "0.05em" }}>DTDC • Consignment</div>
+              <div style={{ fontSize: 18, fontWeight: 700, fontFamily: "monospace", letterSpacing: "0.04em" }}>{awb}</div>
+            </div>
+            <span
+              style={{
+                background: info.tone,
+                color: "#fff",
+                fontSize: 13,
+                fontWeight: 600,
+                padding: "7px 14px",
+                borderRadius: 999,
+                whiteSpace: "nowrap",
+              }}
+            >
+              {info.label}
+            </span>
+          </div>
+
+          {/* "kab aayega" + "kahan pohcha" */}
+          <div style={{ marginTop: 16, display: "grid", gap: 10 }}>
+            {edd && (
+              <div style={{ fontSize: 14 }}>
+                <span style={{ color: C.light }}>Expected delivery: </span>
+                <strong>{edd}</strong>
+              </div>
+            )}
+            {latest && (latest.location || latest.activity) && (
+              <div style={{ fontSize: 14 }}>
+                <span style={{ color: C.light }}>Latest update: </span>
+                <strong>{latest.activity || "In transit"}</strong>
+                {latest.location ? ` — ${latest.location}` : ""}
+              </div>
+            )}
+          </div>
+
+          {/* Progress stepper */}
+          {!info.rto && (
+            <div style={{ display: "flex", marginTop: 24 }}>
+              {STAGES.map((label, i) => {
+                const reached = i <= info.stage;
+                const current = i === info.stage && !info.done;
+                return (
+                  <div key={label} style={{ flex: 1, textAlign: "center", position: "relative" }}>
+                    {i > 0 && (
+                      <div
+                        style={{
+                          position: "absolute",
+                          top: 9,
+                          left: "-50%",
+                          width: "100%",
+                          height: 3,
+                          background: i <= info.stage ? C.ruby : C.border,
+                        }}
+                      />
+                    )}
+                    <div
+                      style={{
+                        position: "relative",
+                        width: 20,
+                        height: 20,
+                        borderRadius: "50%",
+                        margin: "0 auto",
+                        background: reached ? C.ruby : C.card,
+                        border: `3px solid ${reached ? C.ruby : C.border}`,
+                        boxShadow: current ? `0 0 0 4px rgba(155,27,48,0.18)` : "none",
+                      }}
+                    />
+                    <div style={{ fontSize: 11, marginTop: 7, color: reached ? C.ink : C.light, fontWeight: reached ? 600 : 400 }}>
+                      {label}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Scan history */}
+        <section
+          style={{
+            background: C.card,
+            border: `1px solid ${C.border}`,
+            borderRadius: 18,
+            padding: "22px 22px",
+            marginTop: 16,
+          }}
+        >
+          <h2 style={{ fontSize: 14, fontWeight: 700, margin: "0 0 16px", letterSpacing: "0.04em" }}>Shipment history</h2>
+          {activities.length === 0 ? (
+            <p style={{ fontSize: 14, color: C.muted, margin: 0, lineHeight: 1.6 }}>
+              Your order is on its way. Fresh scan updates appear here within a few hours of each
+              movement — please check back soon.
+            </p>
+          ) : (
+            <ol style={{ listStyle: "none", margin: 0, padding: 0 }}>
+              {activities.map((a, i) => (
+                <li key={i} style={{ display: "flex", gap: 12, paddingBottom: i === activities.length - 1 ? 0 : 16 }}>
+                  <div style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
+                    <div
+                      style={{
+                        width: 11,
+                        height: 11,
+                        borderRadius: "50%",
+                        marginTop: 4,
+                        background: i === 0 ? C.ruby : C.gold,
+                      }}
+                    />
+                    {i !== activities.length - 1 && <div style={{ flex: 1, width: 2, background: C.border, marginTop: 2 }} />}
+                  </div>
+                  <div style={{ paddingBottom: 2 }}>
+                    <div style={{ fontSize: 14, fontWeight: i === 0 ? 700 : 500, color: C.ink }}>
+                      {a.activity || "Update"}
+                    </div>
+                    <div style={{ fontSize: 12.5, color: C.light, marginTop: 2 }}>
+                      {[a.location, prettyDate(a.date)].filter(Boolean).join(" • ")}
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          )}
+        </section>
+
+        {/* Help footer */}
+        <div style={{ textAlign: "center", marginTop: 22, fontSize: 13, color: C.muted }}>
+          Need help?{" "}
+          <a href="https://viorajewel.in/contact" style={{ color: C.ruby, fontWeight: 600, textDecoration: "none" }}>
+            Contact us
+          </a>
+        </div>
+      </div>
+    </main>
+  );
+}

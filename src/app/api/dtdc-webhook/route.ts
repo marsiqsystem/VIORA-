@@ -109,9 +109,14 @@ export async function POST(req: NextRequest) {
 
     if (awb && !order.awb) order.awb = awb;
     // Tracking link for the dispatched WhatsApp ({{3}}). DTDC push carries no URL,
-    // so build the DTDC customer tracker from the AWB — never let notify.js fall
-    // back to the Velocity-branded default (a dead link for a DTDC AWB).
-    if (!order.trackingUrl && awb) order.trackingUrl = `https://www.aftership.com/track/dtdc/${awb}`;
+    // so point to OUR OWN Viora-branded DTDC tracker (/track/dtdc/<awb>) — it pulls
+    // live scans from DTDC's Track API. Never Aftership (sparse/laggy, third-party
+    // branded), and never let notify.js fall back to the Velocity-branded default
+    // (a dead link for a DTDC AWB).
+    if (!order.trackingUrl && awb) {
+      const site = (process.env.NEXT_PUBLIC_SITE_URL || "https://viorajewel.in").replace(/\/$/, "");
+      order.trackingUrl = `${site}/track/dtdc/${awb}`;
+    }
 
     // Persist courier truth to the dashboard store so /orders/[id] advances with the
     // WhatsApp updates instead of staying stuck at "Confirmed". Best-effort.
