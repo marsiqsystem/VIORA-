@@ -54,17 +54,34 @@ function interpret(rawStatus: string | null | undefined) {
   }
 }
 
-// DTDC dates arrive as "YYYYMMDD HHMM" (or "YYYYMMDD"). Prettify; else show as-is.
+// DTDC dates arrive as "DDMMYYYY HHMM" (Indian format, e.g. "17122026 1433"),
+// sometimes with - or / separators. Also tolerate YYYYMMDD. Prettify; else show raw.
 function prettyDate(raw: string): string {
   const s = String(raw || "").trim();
-  const m = s.match(/^(\d{4})(\d{2})(\d{2})(?:\s+(\d{2})(\d{2}))?$/);
-  if (!m) return s;
-  const [, y, mo, d, hh, mm] = m;
+  if (!s) return "";
+  const parts = s.split(/\s+/);
+  const dpart = (parts[0] || "").replace(/[^0-9]/g, "");
+  const tpart = (parts[1] || "").replace(/[^0-9]/g, "");
+  if (dpart.length !== 8) return s; // unknown format — show as-is
+
+  let d: string, mo: string, y: string;
+  if (Number(dpart.slice(0, 2)) > 31) {
+    // YYYYMMDD
+    y = dpart.slice(0, 4);
+    mo = dpart.slice(4, 6);
+    d = dpart.slice(6, 8);
+  } else {
+    // DDMMYYYY (DTDC default)
+    d = dpart.slice(0, 2);
+    mo = dpart.slice(2, 4);
+    y = dpart.slice(4, 8);
+  }
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const mon = months[Number(mo) - 1] || mo;
   let out = `${Number(d)} ${mon} ${y}`;
-  if (hh != null) {
-    let h = Number(hh);
+  if (tpart.length === 4) {
+    let h = Number(tpart.slice(0, 2));
+    const mm = tpart.slice(2, 4);
     const ap = h >= 12 ? "PM" : "AM";
     h = h % 12 || 12;
     out += `, ${h}:${mm} ${ap}`;
