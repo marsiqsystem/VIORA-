@@ -521,6 +521,9 @@ async function trackShipment(awb) {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-access-token": token },
           body: JSON.stringify({ trkType: "cnno", strcnno: String(awb), addtnlDtl: "Y" }),
+          // Never let Next/Vercel cache a tracking response — every page load must
+          // pull the live scan list, or the customer sees a frozen timeline.
+          cache: "no-store",
         });
         if (!res.ok) {
           const e = new Error(`dtdc track HTTP ${res.status}`);
@@ -652,6 +655,11 @@ function parseStatusWebhook(body) {
     attempt: null,
     rawStatus,
     status: normalizeStatus(rawStatus),
+    // Scan metadata for the public timeline (so a pushed scan shows even when
+    // DTDC's slower pull-API hasn't published it yet).
+    activityDesc: clean(latest.strActionDesc) || rawStatus || "",
+    location: clean(latest.strOrigin) || clean(latest.strDestination) || clean(latest.strActionLocation) || "",
+    scanDate: [clean(latest.strActionDate), clean(latest.strActionTime)].filter(Boolean).join(" "),
   };
 }
 

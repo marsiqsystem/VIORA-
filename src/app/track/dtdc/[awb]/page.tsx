@@ -7,6 +7,7 @@
 
 import type { Metadata } from "next";
 import * as dtdc from "@/lib/crm/dtdc";
+import * as ordersStore from "@/lib/crm/orders-store";
 
 export const dynamic = "force-dynamic";
 
@@ -89,22 +90,93 @@ function prettyDate(raw: string): string {
   return out;
 }
 
+// Parse a DTDC scan datetime ("DDMMYYYY HHMM", also YYYYMMDD) to an epoch (ms) for
+// sorting merged scans. Returns 0 when unparseable.
+function epochOf(raw: string): number {
+  const s = String(raw || "").trim();
+  if (!s) return 0;
+  const parts = s.split(/\s+/);
+  const dpart = (parts[0] || "").replace(/[^0-9]/g, "");
+  const tpart = (parts[1] || "").replace(/[^0-9]/g, "");
+  if (dpart.length !== 8) return 0;
+  let y: number, mo: number, d: number;
+  if (Number(dpart.slice(0, 2)) > 31) {
+    y = +dpart.slice(0, 4); mo = +dpart.slice(4, 6); d = +dpart.slice(6, 8);
+  } else {
+    d = +dpart.slice(0, 2); mo = +dpart.slice(2, 4); y = +dpart.slice(4, 8);
+  }
+  const hh = tpart.length >= 2 ? +tpart.slice(0, 2) : 0;
+  const mm = tpart.length >= 4 ? +tpart.slice(2, 4) : 0;
+  const t = new Date(y, mo - 1, d, hh, mm).getTime();
+  return Number.isFinite(t) ? t : 0;
+}
+
+// Status ranking so the current stage reflects the FURTHEST truth across sources.
+const STATUS_RANK: Record<string, number> = {
+  DELIVERED: 5, RTO: 4, CANCELLED: 4, OUT_FOR_DELIVERY: 3, UNDELIVERED: 3, DISPATCHED: 2, OTHER: 0,
+};
+
 export default async function DtdcTrackPage({ params }: { params: { awb: string } }) {
   const awb = String(params.awb || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 24);
 
+  // Pull LIVE from DTDC AND read the scans our push webhook already stored for this
+  // AWB, then merge — so the customer always sees the furthest-along truth, even when
+  // DTDC's slower pull Track API hasn't published a scan it already pushed us. Both
+  // sources are best-effort; the page still renders if either is empty.
   let result: any = { ok: false };
   try {
     result = await dtdc.trackShipment(awb);
   } catch {
     result = { ok: false };
   }
+  let stored: any[] = [];
+  try {
+    stored = await ordersStore.getCourierScans(awb);
+  } catch {
+    stored = [];
+  }
 
-  const activities: { activity: string; location: string; date: string }[] =
-    (result?.ok && Array.isArray(result.activities) ? result.activities : []).filter(
-      (a: any) => a && (a.activity || a.location || a.date)
-    );
+  const pullRows = result?.ok && Array.isArray(result.activities) ? result.activities : [];
+  const seen = new Set<string>();
+  const activities = [
+    ...stored.map((s: any) => ({
+      activity: s.activity || s.rawStatus || s.status || "",
+      location: s.location || "",
+      date: s.date || "",
+      _raw: s.rawStatus || s.status || s.activity || "",
+      _ts: Number(s.ts) || 0,
+    })),
+    ...pullRows.map((a: any) => ({
+      activity: a.activity || "",
+      location: a.location || "",
+      date: a.date || "",
+      _raw: a.activity || "",
+      _ts: 0,
+    })),
+  ]
+    .filter((a) => a && (a.activity || a.location || a.date))
+    .map((a) => ({ ...a, _sort: epochOf(a.date) || a._ts || 0 }))
+    .filter((a) => {
+      // De-dupe: the same scan can arrive from both the push store and the live pull.
+      const key = `${dtdc.normalizeStatus(a._raw)}|${String(a.date).replace(/[^0-9]/g, "")}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .sort((x, y) => (y._sort || 0) - (x._sort || 0));
+
   const latest = activities[0] || null;
-  const info = interpret(result?.status || latest?.activity);
+
+  // Current stage = the FURTHEST status across every source, so a pushed RTO/Delivered
+  // shows even if the live pull still says "in transit". The timeline never rewinds.
+  let bestRaw: any = result?.status || latest?.activity || null;
+  let bestRank = STATUS_RANK[dtdc.normalizeStatus(bestRaw)] ?? -1;
+  for (const c of [result?.status, ...activities.map((a) => a._raw)]) {
+    if (!c) continue;
+    const r = STATUS_RANK[dtdc.normalizeStatus(c)] ?? 0;
+    if (r > bestRank) { bestRank = r; bestRaw = c; }
+  }
+  const info = interpret(bestRaw);
   const edd = result?.edd ? prettyDate(result.edd) : null;
 
   return (

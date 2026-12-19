@@ -88,10 +88,27 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const { references, awb, status, rawStatus, remarks, attempt } = dtdc.parseStatusWebhook(body);
+    const { references, awb, status, rawStatus, remarks, attempt, activityDesc, location, scanDate } =
+      dtdc.parseStatusWebhook(body);
     console.log(
       `[dtdc-webhook] status=${rawStatus} -> ${status} refs=[${references.join(",") || "-"}] awb=${awb || "-"}${remarks ? ` remarks=${remarks}` : ""}`
     );
+
+    // Record this scan to the public-timeline store (keyed by AWB) BEFORE any early
+    // return — so the Viora tracking page reflects it the instant DTDC pushes it,
+    // even when DTDC's slower pull Track API hasn't published the scan yet, and even
+    // for scans we don't send a WhatsApp for.
+    if (awb) {
+      await ordersStore.appendCourierScan(awb, {
+        rawStatus,
+        status,
+        activity: activityDesc || rawStatus || status,
+        location,
+        date: scanDate,
+        remarks,
+      });
+    }
+
     if (status === "OTHER") return new NextResponse(null, { status: 200 });
 
     // Recover the customer from Wix: our order number (echoed as "VJ-#<number>"),

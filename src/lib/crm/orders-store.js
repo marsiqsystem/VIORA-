@@ -327,6 +327,42 @@ async function applyCourierStatus(orderId, canonical, extra = {}) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// COURIER SCAN HISTORY (per AWB) — fed by the DTDC push webhook so the public
+// tracking page can show a scan the moment DTDC pushes it, even before DTDC's
+// slower pull Track API publishes the same scan. Keyed by AWB, PII-free.
+// ---------------------------------------------------------------------------
+const SCAN_KEY = (awb) => `dtdc:scans:${String(awb || "").trim()}`;
+
+/** Append one courier scan event for an AWB. Best-effort; never throws. */
+async function appendCourierScan(awb, scan) {
+  const a = String(awb || "").trim();
+  if (!a || !isConfigured() || !scan) return;
+  try {
+    const key = SCAN_KEY(a);
+    await command(["RPUSH", key, JSON.stringify({ ...scan, ts: scan.ts || Date.now() })]);
+    await command(["LTRIM", key, -80, -1]); // keep the last 80 scans
+    await command(["EXPIRE", key, 60 * 60 * 24 * 120]); // 120-day TTL
+  } catch (e) {
+    console.warn("[orders-store] appendCourierScan failed:", e?.message || e);
+  }
+}
+
+/** All stored scan events for an AWB (oldest-first). Best-effort; returns []. */
+async function getCourierScans(awb) {
+  const a = String(awb || "").trim();
+  if (!a || !isConfigured()) return [];
+  try {
+    const raw = (await command(["LRANGE", SCAN_KEY(a), 0, -1])) || [];
+    return raw
+      .map((s) => { try { return JSON.parse(s); } catch { return null; } })
+      .filter(Boolean);
+  } catch (e) {
+    console.warn("[orders-store] getCourierScans failed:", e?.message || e);
+    return [];
+  }
+}
+
 /**
  * List orders newest-first for the dashboard table.
  * @param {{limit?:number, offset?:number}} opts
@@ -394,4 +430,4 @@ async function findLatestOrderByPhone(phone) {
   }
 }
 
-export { recordOrder, updateOrder, applyCourierStatus, getOrder, listOrders, findLatestOrderByPhone, isConfigured, blankRecord };
+export { recordOrder, updateOrder, applyCourierStatus, getOrder, listOrders, findLatestOrderByPhone, isConfigured, blankRecord, appendCourierScan, getCourierScans };
