@@ -561,7 +561,12 @@ async function trackShipment(awb) {
           status: rawStatus,
           activities: activities.reverse(), // newest first (matches iThink/velocity)
           trackUrl: `${c.trackBase}/${awb}`,
-          edd: header?.strExpectedDeliveryDate || null,
+          // DTDC's OWN expected-delivery date. It exposes TWO header fields: the
+          // original (strExpectedDeliveryDate) and a REVISED one it updates as the
+          // parcel moves (strRevExpectedDeliveryDate) — prefer the revised so the
+          // customer sees DTDC's latest promise. Both are blank until DTDC assigns an
+          // EDD (not before pickup), so this is null early on, by design.
+          edd: header?.strRevExpectedDeliveryDate || header?.strExpectedDeliveryDate || null,
           raw: data,
         };
       },
@@ -663,7 +668,7 @@ function parseStatusWebhook(body) {
     rtoNumber: clean(ship.strRtoNumber) || null,
     trackingUrl: null, // DTDC push carries no URL; the handler builds one from the AWB
     remarks: remarks || null,
-    edd: clean(ship.strExpectedDeliveryDate) || null,
+    edd: clean(ship.strRevExpectedDeliveryDate) || clean(ship.strExpectedDeliveryDate) || null,
     // DTDC push gives no attempt counter; pass null (reattempt dedupes per order).
     attempt: null,
     rawStatus,

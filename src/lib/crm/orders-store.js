@@ -355,36 +355,6 @@ async function appendCourierScan(awb, scan) {
   }
 }
 
-// Estimated delivery date for an AWB, computed + stored at booking (zone-aware) so
-// the public tracking page can show "expected delivery" even before DTDC publishes
-// its own EDD. Keyed by AWB, PII-free. { eddText, eddMs, zone, service }.
-const EDD_KEY = (awb) => `dtdc:edd:${String(awb || "").trim()}`;
-
-/** Store the estimated delivery date for an AWB. Best-effort; never throws. */
-async function setDtdcEdd(awb, data) {
-  const a = String(awb || "").trim();
-  if (!a || !isConfigured() || !data) return;
-  try {
-    await command(["SET", EDD_KEY(a), JSON.stringify(data)]);
-    await command(["EXPIRE", EDD_KEY(a), 60 * 60 * 24 * 120]); // 120-day TTL
-  } catch (e) {
-    console.warn("[orders-store] setDtdcEdd failed:", e?.message || e);
-  }
-}
-
-/** Read the stored EDD estimate for an AWB, or null. Best-effort. */
-async function getDtdcEdd(awb) {
-  const a = String(awb || "").trim();
-  if (!a || !isConfigured()) return null;
-  try {
-    const raw = await command(["GET", EDD_KEY(a)]);
-    return raw ? JSON.parse(raw) : null;
-  } catch (e) {
-    console.warn("[orders-store] getDtdcEdd failed:", e?.message || e);
-    return null;
-  }
-}
-
 /** All stored scan events for an AWB (oldest-first). Best-effort; returns []. */
 async function getCourierScans(awb) {
   const a = String(awb || "").trim();
@@ -467,4 +437,4 @@ async function findLatestOrderByPhone(phone) {
   }
 }
 
-export { recordOrder, updateOrder, applyCourierStatus, getOrder, listOrders, findLatestOrderByPhone, isConfigured, blankRecord, appendCourierScan, getCourierScans, setDtdcEdd, getDtdcEdd };
+export { recordOrder, updateOrder, applyCourierStatus, getOrder, listOrders, findLatestOrderByPhone, isConfigured, blankRecord, appendCourierScan, getCourierScans };

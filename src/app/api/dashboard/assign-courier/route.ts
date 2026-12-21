@@ -20,18 +20,10 @@ import * as ithink from "@/lib/crm/ithink";
 import * as dtdc from "@/lib/crm/dtdc";
 import { processOrder } from "@/lib/crm/addressPipeline";
 import { chooseRail } from "@/lib/crm/courierRouting";
-import { estimateDeliveryDate } from "@/lib/crm/dtdc-rates";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
-
-const EDD_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-/** Format an epoch (ms) as "26 Dec 2026" for the stored EDD estimate. */
-function fmtEddDate(ms: number): string {
-  const d = new Date(Number(ms) || Date.now());
-  return `${d.getDate()} ${EDD_MONTHS[d.getMonth()]} ${d.getFullYear()}`;
-}
 
 export async function POST(req: NextRequest) {
   if (!authConfigured()) return NextResponse.json({ ok: false, error: "INBOX_SECRET not set" }, { status: 503 });
@@ -260,24 +252,6 @@ export async function POST(req: NextRequest) {
       // takes a fresh reference suffix (never collides with a cancelled consignment).
       ...(courier === "dtdc" ? { dtdcBookSeq: Math.max(dtdcSeq, Number(refSuffix) || 0) } : {}),
     });
-
-    // DTDC: compute + store a zone-aware estimated delivery date, keyed by AWB, so the
-    // public tracking page can show "expected delivery" from the moment it's booked —
-    // long before DTDC's pull API publishes its own EDD. Best-effort; a failure here
-    // must never fail the ship (the AWB already exists).
-    if (courier === "dtdc" && res.awb) {
-      try {
-        const est = estimateDeliveryDate(Date.now(), order.address || {}, chosenServiceType || "ground");
-        await ordersStore.setDtdcEdd(res.awb, {
-          eddText: fmtEddDate(est.ms),
-          eddMs: est.ms,
-          zone: est.zone,
-          service: chosenServiceType || "ground",
-        });
-      } catch (e) {
-        console.warn(`[assign-courier] DTDC EDD estimate failed for ${orderId}:`, (e as any)?.message || e);
-      }
-    }
   } else {
     const res: any = await carrier.createOrderOnly(input);
     if (!res.ok) return NextResponse.json({ ok: false, error: res.error || `${courier} create failed`, raw: res.raw }, { status: 502 });

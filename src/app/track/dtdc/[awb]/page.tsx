@@ -8,7 +8,6 @@
 import type { Metadata } from "next";
 import * as dtdc from "@/lib/crm/dtdc";
 import * as ordersStore from "@/lib/crm/orders-store";
-import { estimateDeliveryDate } from "@/lib/crm/dtdc-rates";
 
 export const dynamic = "force-dynamic";
 
@@ -91,13 +90,6 @@ function prettyDate(raw: string): string {
   return out;
 }
 
-// Format an epoch (ms) as "26 Dec 2026" — for our own delivery estimate.
-function fmtEdd(ms: number): string {
-  const d = new Date(Number(ms) || Date.now());
-  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  return `${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()}`;
-}
-
 // Parse a DTDC scan datetime ("DDMMYYYY HHMM", also YYYYMMDD) to an epoch (ms) for
 // sorting merged scans. Returns 0 when unparseable.
 function epochOf(raw: string): number {
@@ -143,15 +135,6 @@ export default async function DtdcTrackPage({ params }: { params: { awb: string 
   } catch {
     stored = [];
   }
-  // Our own zone-aware delivery estimate, stored when the order was booked on DTDC
-  // (present only for orders booked after this was added). Used as a fallback when
-  // DTDC hasn't published its own expected-delivery date yet.
-  let storedEdd: any = null;
-  try {
-    storedEdd = await ordersStore.getDtdcEdd(awb);
-  } catch {
-    storedEdd = null;
-  }
 
   const pullRows = result?.ok && Array.isArray(result.activities) ? result.activities : [];
   const seen = new Set<string>();
@@ -195,29 +178,16 @@ export default async function DtdcTrackPage({ params }: { params: { awb: string 
   }
   const info = interpret(bestRaw);
 
-  // Expected delivery ("kab aayega"), in priority order so we show something useful
-  // from the moment the parcel is booked, yet never over-promise:
-  //   1) DTDC's OWN published EDD — a firm date ("Expected delivery: 26 Dec 2026").
-  //   2) our estimate stored at booking (zone-aware) — "Expected delivery by <date>".
-  //   3) a generic surface estimate from the first scan date — covers parcels booked
-  //      before (2) existed, so they still show an estimate.
-  // Hidden once the parcel is delivered / returning (the date is moot then), and a
-  // stale estimate already in the past is suppressed so we never show a bygone date.
-  const eddDisplay: { text: string; estimated: boolean } | null = (() => {
-    if (info.done || info.rto) return null; // delivered / RTO — no "expected" date
-    if (result?.edd) return { text: prettyDate(result.edd), estimated: false };
-    const notPast = (ms: number) => Number(ms) > Date.now() - 24 * 60 * 60 * 1000;
-    if (storedEdd?.eddText && (!storedEdd.eddMs || notPast(storedEdd.eddMs))) {
-      return { text: storedEdd.eddText, estimated: true };
-    }
-    // Generic fallback: first (oldest) scan date + a conservative surface window.
-    const firstScan = activities.length ? activities[activities.length - 1] : null;
-    const startMs = firstScan ? epochOf(firstScan.date) || firstScan._ts || 0 : 0;
-    if (startMs) {
-      const est = estimateDeliveryDate(startMs, {}, "ground");
-      if (notPast(est.ms)) return { text: fmtEdd(est.ms), estimated: true };
-    }
-    return null;
+  // Expected delivery ("kab aayega") = DTDC's OWN date, nothing invented. dtdc.js
+  // returns the revised EDD when DTDC has one (preferring strRevExpectedDeliveryDate),
+  // and the page re-pulls live on every load, so it updates exactly as DTDC revises it.
+  // DTDC leaves the field blank until the parcel is actually moving, so before then we
+  // show a neutral "updates once picked up" line instead of a made-up date. Hidden once
+  // delivered / returning (the date is moot then).
+  const eddDisplay: { text: string; pending: boolean } | null = (() => {
+    if (info.done || info.rto) return null;
+    if (result?.edd) return { text: prettyDate(result.edd), pending: false };
+    return { text: "updates once your parcel is picked up", pending: true };
   })();
 
   return (
@@ -263,10 +233,11 @@ export default async function DtdcTrackPage({ params }: { params: { awb: string 
           <div style={{ marginTop: 16, display: "grid", gap: 10 }}>
             {eddDisplay && (
               <div style={{ fontSize: 14 }}>
-                <span style={{ color: C.light }}>Expected delivery{eddDisplay.estimated ? " by" : ""}: </span>
-                <strong>{eddDisplay.text}</strong>
-                {eddDisplay.estimated && (
-                  <span style={{ color: C.light, fontSize: 12 }}> (estimated)</span>
+                <span style={{ color: C.light }}>Expected delivery: </span>
+                {eddDisplay.pending ? (
+                  <span style={{ color: C.light }}>{eddDisplay.text}</span>
+                ) : (
+                  <strong>{eddDisplay.text}</strong>
                 )}
               </div>
             )}
