@@ -120,6 +120,10 @@ async function processOrder(body: any, trace: any = { steps: [] }) {
     items: info.items,
     amount: info.amount,
     paymentMode: info.paymentMode,
+    // Partial COD: the non-refundable advance already paid online (undefined on a
+    // normal order). The order is still COD for the REMAINDER (`amount`); this is
+    // extra context so the DTDC label can later show the "advance paid / collect" split.
+    partialCodAdvance: info.partialCodAdvance,
     address: info.address,
   };
 

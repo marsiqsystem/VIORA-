@@ -88,6 +88,7 @@ function blankRecord() {
     items: [],
     sellingPrice: 0, // per-order total selling value
     paymentMode: "", // PREPAID | COD
+    partialCodAdvance: 0, // non-refundable advance paid online on a partial-COD order (0 = normal)
     address: null, // { line1, city, state, postalCode, country }
     // --- fulfilment (filled after creation) ---
     courier: "", // "" = not yet assigned (HOLD). e.g. "velocity" | "ithink"
@@ -161,6 +162,12 @@ async function recordOrder(order) {
           : base.items || [],
       sellingPrice: Number(order.sellingPrice ?? order.amount ?? base.sellingPrice) || 0,
       paymentMode: order.paymentMode || base.paymentMode || "",
+      // Partial COD: non-refundable advance paid online (0/undefined on a normal
+      // order). Preserve it if a duplicate webhook arrives without it.
+      partialCodAdvance:
+        order.partialCodAdvance != null
+          ? Number(order.partialCodAdvance) || 0
+          : base.partialCodAdvance ?? 0,
       address: order.address || base.address || null,
       updatedAt: now,
     };
@@ -348,6 +355,36 @@ async function appendCourierScan(awb, scan) {
   }
 }
 
+// Estimated delivery date for an AWB, computed + stored at booking (zone-aware) so
+// the public tracking page can show "expected delivery" even before DTDC publishes
+// its own EDD. Keyed by AWB, PII-free. { eddText, eddMs, zone, service }.
+const EDD_KEY = (awb) => `dtdc:edd:${String(awb || "").trim()}`;
+
+/** Store the estimated delivery date for an AWB. Best-effort; never throws. */
+async function setDtdcEdd(awb, data) {
+  const a = String(awb || "").trim();
+  if (!a || !isConfigured() || !data) return;
+  try {
+    await command(["SET", EDD_KEY(a), JSON.stringify(data)]);
+    await command(["EXPIRE", EDD_KEY(a), 60 * 60 * 24 * 120]); // 120-day TTL
+  } catch (e) {
+    console.warn("[orders-store] setDtdcEdd failed:", e?.message || e);
+  }
+}
+
+/** Read the stored EDD estimate for an AWB, or null. Best-effort. */
+async function getDtdcEdd(awb) {
+  const a = String(awb || "").trim();
+  if (!a || !isConfigured()) return null;
+  try {
+    const raw = await command(["GET", EDD_KEY(a)]);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    console.warn("[orders-store] getDtdcEdd failed:", e?.message || e);
+    return null;
+  }
+}
+
 /** All stored scan events for an AWB (oldest-first). Best-effort; returns []. */
 async function getCourierScans(awb) {
   const a = String(awb || "").trim();
@@ -430,4 +467,4 @@ async function findLatestOrderByPhone(phone) {
   }
 }
 
-export { recordOrder, updateOrder, applyCourierStatus, getOrder, listOrders, findLatestOrderByPhone, isConfigured, blankRecord, appendCourierScan, getCourierScans };
+export { recordOrder, updateOrder, applyCourierStatus, getOrder, listOrders, findLatestOrderByPhone, isConfigured, blankRecord, appendCourierScan, getCourierScans, setDtdcEdd, getDtdcEdd };

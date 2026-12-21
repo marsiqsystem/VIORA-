@@ -169,7 +169,7 @@ function serviceLabel(serviceType) {
 
 /**
  * Map OUR normalized order -> DTDC softdata `consignments[0]`.
- * @param {{orderId,orderGuid,name,phone,email,amount,paymentMode,product,dCode,address,items,serviceType}} o
+ * @param {{orderId,orderGuid,name,phone,email,amount,paymentMode,product,dCode,address,items,serviceType,partialCodAdvance?}} o
  */
 function buildBookingPayload(o) {
   const c = cfg();
@@ -196,8 +196,21 @@ function buildBookingPayload(o) {
     ? `VJ-#${o.orderId}${o.refSuffix ? `-${String(o.refSuffix).replace(/\D/g, "")}` : ""}`
     : o.orderGuid;
 
-  const description =
-    (productItems[0]?.name || o.product || "Imitation jewellery").toString().slice(0, 250);
+  // Partial COD: the customer already paid a non-refundable advance online, so the
+  // courier collects only the REMAINDER (= `amount` / cod_amount below). DTDC's 4x6
+  // label is rendered by DTDC from this softdata, and the item description is the one
+  // free-text field that prints on it — so append a plain reminder of the split for
+  // the delivery agent and the operator. The COD amount itself is UNCHANGED (still the
+  // remainder); this is only a human-readable note. "Rs." (not the ₹ glyph) renders
+  // reliably in DTDC's label font.
+  const advancePaid = Number(o.partialCodAdvance) || 0;
+  const baseDescription =
+    (productItems[0]?.name || o.product || "Imitation jewellery").toString();
+  const description = (
+    isCOD && advancePaid > 0
+      ? `${baseDescription} (Rs.${advancePaid} ADVANCE PAID - COLLECT Rs.${amount})`
+      : baseDescription
+  ).slice(0, 250);
 
   const consignment = {
     customer_code: c.customerCode,

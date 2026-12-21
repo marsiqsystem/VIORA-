@@ -110,6 +110,39 @@ function svcKey(service) {
   return "ground"; // default/surface/anything else
 }
 
+// Rough door-to-door transit windows (calendar days) by zone, surface vs air, from
+// the Kolkata origin hub. ESTIMATES for the customer tracking page's "expected
+// delivery" only — DTDC's own published EDD, when it has one, always wins. Picked a
+// touch conservative so we under-promise, over-deliver.
+const TRANSIT_DAYS = {
+  ground: { city: [1, 2], region: [2, 3], zone: [3, 4], metro: [3, 5], roi: [4, 6], spl: [5, 8] },
+  air:    { city: [1, 2], region: [1, 2], zone: [2, 3], metro: [2, 3], roi: [3, 4], spl: [4, 6] },
+};
+
+/**
+ * Estimated transit window (calendar days) for a destination + service.
+ * @param {{pincode?:string, state?:string, city?:string}} dest
+ * @returns {{zone:string, minDays:number, maxDays:number}}
+ */
+export function estimateTransitDays(dest = {}, service) {
+  const svc = svcKey(service);
+  const { zone } = zoneFor(dest);
+  const win = (TRANSIT_DAYS[svc] && TRANSIT_DAYS[svc][zone]) || TRANSIT_DAYS.ground.roi;
+  return { zone, minDays: win[0], maxDays: win[1] };
+}
+
+/**
+ * Estimated delivery date = `fromMs` + the upper bound of the transit window (so the
+ * customer sees a safe "by <date>"). `fromMs` is the booking/pickup time.
+ * @returns {{ms:number, zone:string, minDays:number, maxDays:number}}
+ */
+export function estimateDeliveryDate(fromMs, dest = {}, service) {
+  const { zone, minDays, maxDays } = estimateTransitDays(dest, service);
+  const base = Number(fromMs) || Date.now();
+  const ms = base + maxDays * 24 * 60 * 60 * 1000;
+  return { ms, zone, minDays, maxDays };
+}
+
 /**
  * Volumetric weight (kg) for the standard box at a given unit height, per the
  * card's divisors. Tiny for Viora's parcels, so gross weight almost always wins.
