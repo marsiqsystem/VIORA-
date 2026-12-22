@@ -136,7 +136,8 @@ const organizationSchema = {
   alternateName: "Viora Jewels",
   url: SITE_URL,
   logo: `${SITE_URL}/logo%20compressed.png`,
-  email: "mail@viorajewel.in",
+  // No `email` in this schema: it is on every page, and Meta Pixel's automatic
+  // matching picked it up and sent it as each visitor's own email.
   description:
     "Viora Jewel is an Indian direct-to-consumer brand offering affordable artificial and fashion jewellery for women — necklace sets, long and stone necklace sets, earrings, bridal jewellery sets and Rakhi gifts. Pieces are crafted from premium brass with high-quality rhodium plating and original glass stones, with free shipping across India and an easy 48-hour exchange on damaged or incorrect items.",
   address: {
@@ -150,7 +151,6 @@ const organizationSchema = {
   contactPoint: {
     "@type": "ContactPoint",
     contactType: "customer support",
-    email: "mail@viorajewel.in",
     areaServed: "IN",
     availableLanguage: ["English", "Hindi"],
     url: `${SITE_URL}/contact`,

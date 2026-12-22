@@ -167,7 +167,10 @@ async function recoverOrphan({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           checkoutId,
-          marketingConsent: false,
+          // The buyer's own choice, saved at payment time (older snapshots have
+          // none, so they stay "no").
+          marketingConsent: pending.marketingConsent === true,
+          metaContext: pending.metaContext,
           details: {
             ...(pending.details || {}),
             // Honour the method the shopper actually chose. A partial-COD order

@@ -60,15 +60,8 @@ const MetaPixel = () => {
           `,
         }}
       />
-      <noscript>
-        <img
-          height="1"
-          width="1"
-          style={{ display: "none" }}
-          alt=""
-          src={`https://www.facebook.com/tr?id=${pixelId}&ev=PageView&noscript=1`}
-        />
-      </noscript>
+      {/* No <noscript> tracking image: React preloads it, so every visitor's
+          browser fetched it and Meta counted an extra PageView per page load. */}
       <Suspense fallback={null}>
         <PageViewTracker />
       </Suspense>

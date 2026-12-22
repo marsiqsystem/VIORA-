@@ -923,6 +923,8 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
         // with THIS paymentMethod, so a partial order keeps its ₹150-advance shape.
         pending: {
           items: pendingItems,
+          // Kept with the order so a webhook-rebuilt sale respects this choice.
+          marketingConsent: hasMarketingConsent(),
           details: {
             email: email.trim(),
             fullName: fullName.trim(),

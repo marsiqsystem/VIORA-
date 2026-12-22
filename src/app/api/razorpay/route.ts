@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import Razorpay from "razorpay";
 import { savePending } from "@/lib/crm/rzpPending";
+import { buyerContextFromHeaders } from "@/lib/metaBuyerContext";
 
 export async function POST(req: NextRequest) {
   try {
@@ -50,6 +51,12 @@ export async function POST(req: NextRequest) {
       await savePending(order.id, {
         items: pending.items,
         details: pending.details || {},
+        // Lets a webhook-rebuilt order still report its Meta Purchase. Browser
+        // details are saved only when the buyer allows marketing cookies.
+        marketingConsent: pending.marketingConsent === true,
+        ...(pending.marketingConsent === true && {
+          metaContext: buyerContextFromHeaders(req.headers),
+        }),
         amount: numericAmount,
         notes: notes || {},
         createdAt: Date.now(),

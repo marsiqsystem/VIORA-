@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { wixAdminClientServer } from "@/lib/wixAdminClientServer";
 import { sendOrderConfirmationEmail } from "@/lib/orderEmail";
 import { sendServerCapi } from "@/lib/metaCapiServer";
-import { readCookieRaw } from "@/lib/metaFbc";
+import { buyerContextFromHeaders, parseBuyerContext } from "@/lib/metaBuyerContext";
+import { waitUntil } from "@vercel/functions";
 import { slugFromUrl } from "@/lib/metaCatalogId";
 import {
   COD_CHARGE,
@@ -1092,30 +1093,17 @@ export async function POST(req: Request) {
         })
         .filter(Boolean) as string[]);
 
-      const cookieHeader = req.headers.get("cookie") || "";
-      // Meta's _fbc / _fbp cookies must be forwarded to the Conversions API
-      // byte-for-byte. decodeURIComponent() would rewrite the embedded fbclid,
-      // which Meta flags as "modified fbclid value in fbc" and tanks match
-      // quality — so read these two RAW (see src/lib/metaFbc.ts).
-      const fbp = readCookieRaw(cookieHeader, "_fbp");
-      const fbc = readCookieRaw(cookieHeader, "_fbc");
-      const userAgent = req.headers.get("user-agent") || undefined;
-      const forwardedFor = req.headers.get("x-forwarded-for") || "";
-      const clientIp =
-        forwardedFor.split(",")[0].trim() ||
-        req.headers.get("x-real-ip") ||
-        undefined;
+      // A webhook-rebuilt order sends the buyer's saved browser details, because
+      // this request then comes from our own server.
+      const buyer =
+        parseBuyerContext(body?.metaContext) || buyerContextFromHeaders(req.headers);
 
       if (!marketingConsent)
         console.log("[capi] Purchase not sent — buyer declined marketing cookies.");
-      else void sendServerCapi({
+      else waitUntil(sendServerCapi({
         eventName: "Purchase",
         eventId: `purchase_${orderId}`,
-        eventSourceUrl: req.headers.get("referer") || undefined,
-        fbp,
-        fbc,
-        clientIp,
-        userAgent,
+        ...buyer,
         userData: {
           email,
           phone,
@@ -1135,7 +1123,7 @@ export async function POST(req: Request) {
         },
       }).catch((err) => {
         console.error("Server-side Purchase CAPI failed:", err);
-      });
+      }));
     } catch (capiErr) {
       console.error("Server-side Purchase CAPI prep failed:", capiErr);
     }
