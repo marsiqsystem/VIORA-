@@ -36,7 +36,22 @@ export async function POST(req: NextRequest) {
       landmark: String(body?.addressLine2 || body?.landmark || ""),
     };
     const decision = await assessCodEligibility(address, phone, extra);
-    return NextResponse.json({ ok: true, ...decision }, { headers: { "Cache-Control": "no-store" } });
+    // SECURITY: this is an UNAUTHENTICATED endpoint. Never echo back this phone's
+    // order history (decision.phone = {orders,delivered,failed,priorFail,...}) or
+    // the raw area RTO stats (decision.area) — otherwise anyone could POST a phone
+    // number and read a customer's delivered/RTO/cancel counts. The checkout UI
+    // only needs the gate verdict + nudge message, and /api/wix/checkout re-decides
+    // server-side, so nothing is lost. `reason` is dropped too (it leaks e.g.
+    // "prior-order-not-received").
+    return NextResponse.json(
+      {
+        ok: true,
+        codAllowed: decision.codAllowed,
+        forcePrepaid: decision.forcePrepaid,
+        message: decision.message || "",
+      },
+      { headers: { "Cache-Control": "no-store" } }
+    );
   } catch (err: any) {
     console.warn("[cod-eligibility] failed:", err?.message || err);
     // Fail OPEN — never block a sale on an error.

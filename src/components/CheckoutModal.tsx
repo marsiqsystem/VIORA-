@@ -18,7 +18,7 @@ import {
   trackInitiateCheckout,
 } from "@/lib/metaPixel";
 import { trackMetaEvent, setMetaUserData, hasMarketingConsent } from "@/lib/metaEvents";
-import { trackGa4Purchase } from "@/lib/ga4";
+import { trackGa4Purchase, trackGa4Event } from "@/lib/ga4";
 import {
   COD_CHARGE,
   PREPAID_DISCOUNT,
@@ -256,6 +256,9 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
   const [showExitPrompt, setShowExitPrompt] = useState(false);
   const exitPromptShown = useRef(false);
   const requestCloseRef = useRef<() => void>(() => onClose());
+  // Fire the `cod_forced_prepaid` analytics signal at most once per checkout
+  // session (the eligibility effect re-runs on every field edit). Reset on open.
+  const codForcedLogged = useRef(false);
 
   const autoCoupon = useAutoLadderCoupon(open);
   // Auto-apply the customer's earned ₹75 photo-review voucher in the ₹699–₹998
@@ -298,6 +301,7 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
       setProcessing(false);
       setShowExitPrompt(false);
       exitPromptShown.current = false;
+      codForcedLogged.current = false;
 
       // Returning shopper on this device: bring back what they typed last time.
       if (!detailsLoaded.current) {
@@ -427,6 +431,18 @@ const CheckoutModal = ({ open, onClose }: CheckoutModalProps) => {
           if (d && d.ok && d.forcePrepaid) {
             setCodEligibility({ forcePrepaid: true, message: d.message || "" });
             setPaymentMethod("PREPAID"); // can't pay cash here — move them to online
+            // Analytics only: COD was refused and this shopper was moved to
+            // online payment. Tracking signal for the funnel — NO phone/email/name
+            // ever leaves the browser (area pincode + cart value only). Fires once
+            // per checkout session (ref-guarded).
+            if (!codForcedLogged.current) {
+              codForcedLogged.current = true;
+              trackGa4Event("cod_forced_prepaid", {
+                pincode: pincode || "",
+                value: Number(itemsSubtotal) || 0,
+                currency: "INR",
+              });
+            }
           } else {
             setCodEligibility({ forcePrepaid: false, message: "" });
           }
