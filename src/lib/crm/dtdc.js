@@ -31,6 +31,7 @@
 import { withRetry } from "./reliability";
 import { PACKAGE_BOX, parcelWeightKg, parcelHeightCm } from "./packageBox";
 import { estimateCharges } from "./dtdc-rates";
+import { fetchWithTimeout } from "../fetchWithTimeout";
 
 function cfg() {
   const base = (process.env.DTDC_BASE_URL || "https://pxapi.dtdc.in").replace(/\/$/, "");
@@ -530,13 +531,16 @@ async function trackShipment(awb) {
   try {
     return await withRetry(
       async () => {
-        const res = await fetch(`${c.trackApiBase}/dtdc-api/rest/JSONCnTrk/getTrackDetails`, {
+        const res = await fetchWithTimeout(`${c.trackApiBase}/dtdc-api/rest/JSONCnTrk/getTrackDetails`, {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-access-token": token },
           body: JSON.stringify({ trkType: "cnno", strcnno: String(awb), addtnlDtl: "Y" }),
           // Never let Next/Vercel cache a tracking response — every page load must
           // pull the live scan list, or the customer sees a frozen timeline.
           cache: "no-store",
+          // Idempotent READ: cap it so a hung DTDC API can't freeze the tracking
+          // page (withRetry handles the TimeoutError like any other failure).
+          timeoutMs: 8000,
         });
         if (!res.ok) {
           const e = new Error(`dtdc track HTTP ${res.status}`);

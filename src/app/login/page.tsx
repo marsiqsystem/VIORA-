@@ -261,7 +261,7 @@ const LoginContent = () => {
           );
           // 30 days, like the visitor session the middleware issues — at 2 days
           // members were silently logged out before most repeat visits.
-          Cookies.set("refreshToken", JSON.stringify(tokens.refreshToken), { expires: 30, sameSite: "lax" });
+          Cookies.set("refreshToken", JSON.stringify(tokens.refreshToken), { expires: 30, sameSite: "lax", secure: process.env.NODE_ENV === "production" });
           wixClient.auth.setTokens(tokens);
           if (mode === MODE.REGISTER) {
             trackCompleteRegistration("email");

@@ -137,7 +137,7 @@ const LoginModal = ({ open, onClose, onLoggedIn, noteTitle, noteBody }: LoginMod
     const tokens = await withTimeout(
       wixClient.auth.getMemberTokensForDirectLogin(sessionToken)
     );
-    Cookies.set("refreshToken", JSON.stringify(tokens.refreshToken), { expires: 30, sameSite: "lax" });
+    Cookies.set("refreshToken", JSON.stringify(tokens.refreshToken), { expires: 30, sameSite: "lax", secure: process.env.NODE_ENV === "production" });
     wixClient.auth.setTokens(tokens);
     if (justRegistered) trackCompleteRegistration("email");
     onLoggedIn?.();

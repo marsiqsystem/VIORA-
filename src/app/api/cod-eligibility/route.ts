@@ -12,6 +12,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { INDIAN_STATES } from "@/lib/indiaStates";
 import { assessCodEligibility } from "@/lib/crm/codPolicy";
+import { clientIp, isRateLimited } from "@/lib/apiGuard";
 
 export const runtime = "nodejs";
 
@@ -22,6 +23,13 @@ const resolveStateName = (s: string) => {
 };
 
 export async function POST(req: NextRequest) {
+  // Abuse throttle (unauthenticated, KV-backed lookup). Generous — a real
+  // checkout calls this a handful of times as the address fills in. Over the
+  // cap we fail OPEN with a neutral verdict so a genuine shopper is never
+  // blocked, matching this endpoint's fail-open philosophy.
+  if (isRateLimited(`cod-elig:${clientIp(req)}`, 40, 10 * 60 * 1000)) {
+    return NextResponse.json({ ok: true, codAllowed: true, forcePrepaid: false, message: "" });
+  }
   try {
     const body = await req.json().catch(() => ({}));
     const address = {

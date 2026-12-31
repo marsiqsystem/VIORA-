@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { headers } from "next/headers";
 import crypto from "crypto";
 import { buildFbcFromUrl, readCookieRaw } from "@/lib/metaFbc";
+import { clientIp as ipOf, isRateLimited } from "@/lib/apiGuard";
 
 export const runtime = "nodejs";
 
@@ -73,6 +74,14 @@ export async function POST(req: NextRequest) {
       { ok: false, error: "Meta CAPI not configured" },
       { status: 200 }
     );
+  }
+
+  // Abuse throttle: unauthenticated analytics endpoint. A real session fires a
+  // handful of events; this only trips on a script spamming Meta through us.
+  // Per warm instance, best-effort — on exceed we drop quietly (never error the
+  // client, so legitimate late events are harmless no-ops).
+  if (isRateLimited(`capi:${ipOf(req)}`, 100, 10 * 60 * 1000)) {
+    return NextResponse.json({ ok: true, throttled: true });
   }
 
   let body: CapiRequestBody;
