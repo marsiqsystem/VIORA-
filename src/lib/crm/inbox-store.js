@@ -256,11 +256,17 @@ function inboundText(msg) {
       return msg.system?.body ? `ℹ️ ${msg.system.body}` : "ℹ️ System message";
     case "request_welcome":
       return "👋 Opened the chat";
-    default:
-      // Any type the Cloud API can't deliver the content of (polls, view-once
-      // expiry, newer features, etc.) arrives as type "unsupported". Show a
-      // clean, friendly label instead of a raw "[unsupported]" token.
-      return "⚠️ Unsupported message";
+    default: {
+      // Any type the Cloud API can't deliver the content of (polls, view-once,
+      // newer features, etc.) arrives as type "unsupported". WhatsApp attaches an
+      // errors[] reason — surface it so the chat shows WHY, plus a hint to open the
+      // native app where the real content (the poll / view-once photo) is visible.
+      const reason = msg?.errors?.[0]?.title || msg?.errors?.[0]?.message || "";
+      const clean = reason.replace(/\s*\([^)]*\)\s*$/, "").trim(); // drop trailing "(…)" noise
+      return clean
+        ? `⚠️ ${clean} — open in WhatsApp app`
+        : "⚠️ Unsupported message — open in WhatsApp app";
+    }
   }
 }
 
